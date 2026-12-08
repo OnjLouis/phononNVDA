@@ -6,6 +6,11 @@ included, with no first-use download required.
 
 ## Changelog
 
+### 1.0.12
+
+- Added **Volume boost** to Speech settings and the synth settings ring. It is off by default and adds up to about 3.5 dB while softening loud peaks.
+- With NVDA's **Say All reading unit** set to Sentence or Default, the FastSMRW Post text field no longer breaks a sentence at a visual line wrap. Up and Down still move by displayed line.
+
 ### 1.0.11
 
 - Updated to Gradium's [Phonon 0.8.2 text rules](https://github.com/gradium-ai/xn-ptts/releases/tag/v0.8.2), including clearer decimal ranges and Spanish and Portuguese ordinals. English still reads UK currency in pounds and pence.
@@ -93,6 +98,9 @@ You can then select it like a built-in voice. Imports stay in the NVDA profile
 and are not uploaded. **Remove voice** removes Phonon's copy, not the original.
 
 Rate, Rate boost, Pitch and Volume use NVDA's streaming Sonic processing.
+**Volume boost** makes Phonon louder at the same Volume setting. Start with
+Volume turned down before enabling it, then raise Volume to a comfortable
+level. Volume 0 still mutes speech.
 **Pause length** is available in the synth settings ring and Speech settings.
 **Default** leaves Phonon's audio unchanged. **Shorter** trims sustained quiet
 gaps, and **Longer** adds time to sustained gaps between spoken sounds.

@@ -8,13 +8,13 @@ import time
 import config
 import globalVars
 import nvwave
-from autoSettingsUtils.driverSetting import DriverSetting
+from autoSettingsUtils.driverSetting import BooleanDriverSetting, DriverSetting
 from autoSettingsUtils.utils import StringParameterInfo
 from logHandler import log
 from speech.commands import BreakCommand, CharacterModeCommand, IndexCommand, PitchCommand, LangChangeCommand
 from synthDriverHandler import SynthDriver as BaseSynth, VoiceInfo, synthDoneSpeaking, synthIndexReached
 
-from ._audio import PAUSE_LENGTHS, PauseAdjuster, Processor, percent
+from ._audio import PAUSE_LENGTHS, PauseAdjuster, Processor, boost_pcm, percent, prepare_volume_boost
 from ._runtime import Engine, MODEL, SAMPLE_RATE, available, language
 from ._sequence import events
 from . import _imports, _settings
@@ -40,6 +40,7 @@ class SynthDriver(BaseSynth):
         DriverSetting("locale", "Language &filter", availableInSettingsRing=True, defaultVal="all"),
         BaseSynth.VoiceSetting(), BaseSynth.RateSetting(), BaseSynth.RateBoostSetting(),
         BaseSynth.PitchSetting(), BaseSynth.VolumeSetting(),
+        BooleanDriverSetting("volumeBoost", "Volume &boost", availableInSettingsRing=True, defaultVal=False),
         DriverSetting("pauseLength", "Pa&use length", availableInSettingsRing=True, defaultVal="default"),
         DriverSetting("voiceVariation", "Voice variatio&n", availableInSettingsRing=True, defaultVal="default"),
     )
@@ -63,6 +64,7 @@ class SynthDriver(BaseSynth):
         self._voice = "Freya" if "Freya" in self._voices else next(iter(self._voices))
         self._locale = "all"
         self._rate, self._pitch, self._volume, self._rateBoost = 50, 50, 100, False
+        self._volumeBoost = False
         self._pauseLength = "default"
         self._voiceVariation = "default"
         self._lock = threading.Lock()
@@ -208,6 +210,14 @@ class SynthDriver(BaseSynth):
     def _set_volume(self, value):
         self._volume = percent(value)
 
+    def _get_volumeBoost(self):
+        return self._volumeBoost
+
+    def _set_volumeBoost(self, value):
+        if value:
+            prepare_volume_boost()
+        self._volumeBoost = bool(value)
+
     def _get_rateBoost(self):
         return self._rateBoost
 
@@ -245,7 +255,7 @@ class SynthDriver(BaseSynth):
                     return
                 self._latest_job += 1
                 settings = (self._voice, self._rate, self._pitch, self._volume, self._rateBoost,
-                            self._pauseLength, self._voiceVariation)
+                            self._volumeBoost, self._pauseLength, self._voiceVariation)
                 self._jobs.put((self._epoch, self._latest_job, settings, prepared))
 
     def cancel(self):
@@ -286,10 +296,16 @@ class SynthDriver(BaseSynth):
     def _render(self, engine, epoch, job, settings, prepared):
         if not self._current(epoch):
             return
-        voice, rate, pitch, volume, boost, pause_length, voice_variation = settings
+        voice, rate, pitch, volume, boost, volume_boost, pause_length, voice_variation = settings
         engine.set_temperature(VOICE_VARIATIONS[voice_variation][1])
         locale = self._voice_language(voice)
         trim_leading_silence = self._trim_leading_silence
+
+        def feed_audio(data):
+            if not data:
+                return self._current(epoch)
+            return self._feed(epoch, boost_pcm(data) if volume_boost else data)
+
         for kind, value in prepared:
             if not self._current(epoch):
                 return
@@ -313,7 +329,7 @@ class SynthDriver(BaseSynth):
                     data = processor.process(pcm, count)
                     if pauses is not None:
                         data = pauses.process(data)
-                    return self._feed(epoch, data) if data else self._current(epoch)
+                    return feed_audio(data)
 
                 engine.speak(value, voice, locale, epoch, consume)
                 if self._current(epoch):
@@ -321,7 +337,7 @@ class SynthDriver(BaseSynth):
                     if pauses is not None:
                         tail = pauses.process(tail) + pauses.finish()
                     if tail:
-                        self._feed(epoch, tail)
+                        feed_audio(tail)
         self._feed(epoch, callback=lambda: self._done(epoch, job))
 
     def _voice_language(self, voice):

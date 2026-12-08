@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Convert native float PCM and apply NVDA's streaming Sonic controls."""
+from array import array
 from collections import deque
+from functools import cache
+from itertools import chain
 
 from ._runtime import SAMPLE_RATE
 
@@ -14,6 +17,11 @@ _LONG_MIN_FRAMES = 120 // _FRAME_MS
 _LONG_EXTRA = bytes(80 // _FRAME_MS * _FRAME_BYTES)
 
 _PCM16_MAX = 32767
+_BOOST_GAIN_NUMERATOR = 3
+_BOOST_GAIN_DENOMINATOR = 2
+_BOOST_KNEE = 19660
+_BOOST_CEILING = 29204  # -1 dBFS in signed PCM16.
+_BOOST_SPAN = _BOOST_CEILING - _BOOST_KNEE
 _NVDA_SILENCE_PEAK = _PCM16_MAX // 1024
 _DECODER_START_SCAN_SAMPLES = SAMPLE_RATE * 20 // 1000
 _DECODER_START_QUIET_SAMPLES = SAMPLE_RATE * 5 // 1000
@@ -51,6 +59,27 @@ def _quiet_decoder_start(pcm):
 
 def percent(value):
     return max(0, min(100, int(value)))
+
+
+def _boost_sample(sample):
+    peak = abs(sample) * _BOOST_GAIN_NUMERATOR // _BOOST_GAIN_DENOMINATOR
+    if peak > _BOOST_KNEE:
+        # Match the linear gain at the knee, then approach the ceiling
+        # smoothly without clipping or buffering audio.
+        excess = peak - _BOOST_KNEE
+        peak = _BOOST_KNEE + _BOOST_SPAN * excess // (_BOOST_SPAN + excess)
+    return -peak if sample < 0 else peak
+
+
+@cache
+def prepare_volume_boost():
+    # Negative PCM samples index the second half from the end of the table.
+    return tuple(map(_boost_sample, chain(range(32768), range(-32768, 0))))
+
+
+def boost_pcm(pcm):
+    """Apply a bounded gain to mono PCM16 after the normal speech controls."""
+    return array("h", map(prepare_volume_boost().__getitem__, memoryview(pcm).cast("h"))).tobytes()
 
 
 class PauseAdjuster:

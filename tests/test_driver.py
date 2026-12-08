@@ -67,6 +67,10 @@ class Config(dict):
     spec = {}
 
 
+def fixture_setting(id, label, **kw):
+    return types.SimpleNamespace(id=id, label=label, **kw)
+
+
 config = types.SimpleNamespace(conf=Config(audio={"outputDevice": "fixture"}, speech={"phononLocal": {"pitch": 50}},
     phononLocalEngine={"useGpu": False}))
 notice, done = Notice(), Notice()
@@ -80,7 +84,8 @@ sys.modules.update({"config": config, "globalVars": types.SimpleNamespace(appArg
     "nvwave": types.SimpleNamespace(WavePlayer=Player), "synthDriverHandler": handler,
     "speech": types.ModuleType("speech"), "speech.commands": commands,
     "autoSettingsUtils": types.ModuleType("autoSettingsUtils"),
-    "autoSettingsUtils.driverSetting": types.SimpleNamespace(DriverSetting=lambda id, label, **kw: types.SimpleNamespace(id=id, **kw)),
+    "autoSettingsUtils.driverSetting": types.SimpleNamespace(
+        DriverSetting=fixture_setting, BooleanDriverSetting=fixture_setting),
     "autoSettingsUtils.utils": types.SimpleNamespace(StringParameterInfo=lambda id, name: types.SimpleNamespace(id=id, displayName=name)),
     "languageHandler": types.SimpleNamespace(getLanguageDescription=lambda code: code),
     "logHandler": types.SimpleNamespace(log=types.SimpleNamespace(**{name: lambda *a, **k: None for name in ("info", "error", "warning", "debug", "debugWarning")}))})
@@ -88,6 +93,22 @@ driver_module = importlib.import_module("synthDrivers.phononLocal")
 
 
 class AudioRateTests(unittest.TestCase):
+    def test_volume_boost_is_bounded_monotonic_and_preserves_mute(self):
+        audio = importlib.import_module("synthDrivers.phononLocal._audio")
+        inputs = tuple(range(-32768, 32768))
+        pcm = struct.pack("<65536h", *inputs)
+        result = struct.unpack("<65536h", audio.boost_pcm(pcm))
+        self.assertEqual(result[32768], 0)
+        self.assertEqual(result[32768 + 10000], 15000)
+        self.assertEqual(result[32768 - 10000], -15000)
+        self.assertTrue(all(a <= b for a, b in zip(result, result[1:])))
+        self.assertLessEqual(max(map(abs, result)), 29204)
+        self.assertTrue(all(abs(y) <= abs(x) * 1.5 for x, y in zip(inputs, result)))
+        self.assertEqual(audio.boost_pcm(b""), b"")
+        split = 1920 * 2
+        self.assertEqual(audio.boost_pcm(pcm[:split]) + audio.boost_pcm(pcm[split:]),
+                         audio.boost_pcm(pcm))
+
     def test_only_matching_decoder_click_is_suppressed(self):
         audio = importlib.import_module("synthDrivers.phononLocal._audio")
         decoder = (ctypes.c_float * 1920)()
@@ -432,6 +453,22 @@ class DriverTests(unittest.TestCase):
         self.driver.volume = 65
         self.driver.rateBoost = True
         self.assertEqual((self.driver.rate, self.driver.pitch, self.driver.volume, self.driver.rateBoost), (100, 0, 65, True))
+
+    def test_volume_boost_is_an_opt_in_voice_setting_that_does_not_change_breaks(self):
+        self.assertIs(self.driver.volumeBoost, False)
+        setting = next(s for s in self.driver.supportedSettings if s and s.id == "volumeBoost")
+        self.assertIs(setting.defaultVal, False)
+        self.assertTrue(setting.availableInSettingsRing)
+        payload = struct.pack("<h", 10000) * 8
+        with patch.object(Processor, "process", return_value=payload):
+            for enabled, amplitude in ((False, 10000), (True, 15000), (False, 10000)):
+                self.driver.volumeBoost = enabled
+                self.driver.speak(["test", commands.BreakCommand(20), commands.IndexCommand(12)])
+                wait_for(lambda: len(self.driver._player.callbacks) == 2)
+                self.assertEqual(self.driver._player.audio[-2], struct.pack("<h", amplitude) * 8)
+                self.assertEqual(self.driver._player.audio[-1], bytes(2 * driver_module.SAMPLE_RATE // 50))
+                self.driver._player.drain()
+                self.assertEqual(notice.items[-1]["index"], 12)
 
     def test_invalid_saved_filter_falls_back_to_all(self):
         self.driver.locale = "invalid"
