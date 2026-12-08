@@ -4,10 +4,10 @@
 for English, French, German, Spanish and Portuguese. The model and voices are
 included, with no first-use download required.</p>
 <h2>Changelog</h2>
-<h3>1.0.11 (prerelease)</h3>
+<h3>1.0.11</h3>
 <ul>
 <li>Updated to Gradium's <a href="https://github.com/gradium-ai/xn-ptts/releases/tag/v0.8.2">Phonon 0.8.2 text rules</a>, including clearer decimal ranges and Spanish and Portuguese ordinals. English still reads UK currency in pounds and pence.</li>
-<li>The voices and five supported languages are unchanged. Install this prerelease manually to try the new readings. Automatic updates continue to use the stable release channel.</li>
+<li>The voices and five supported languages are unchanged. <a href="#rollback">Return to 1.0.10</a> if the new readings work less well for you.</li>
 </ul>
 <h3>1.0.10</h3>
 <p>Speech can start sooner when NVDA's <strong>Trim leading silence in speech audio</strong>
@@ -123,6 +123,13 @@ backend is assumed. The field updates only while this settings panel is open.</p
 size and hash. Downloads are staged outside the add-ons folder and installed by
 NVDA after your approval. Restart NVDA when prompted. Saved speech settings are
 kept.</p>
+<h2 id="rollback">Return To Version 1.0.10</h2>
+<ol>
+<li>In NVDA Settings, open <strong>Phonon</strong>, set <strong>Check for updates</strong> to <strong>Never</strong>, and save. This prevents automatic update prompts while you use the older version.</li>
+<li><a href="https://github.com/OnjLouis/phononNVDA/releases/download/v1.0.10/phonon-1.0.10.nvda-addon">Download Phonon for NVDA 1.0.10</a>. Open the downloaded file, confirm the replacement, and restart NVDA.</li>
+<li>Keep automatic checks off while you want to stay on 1.0.10. Turn them back on when you are ready to try a newer version.</li>
+</ol>
+<p>Install 1.0.10 over the current add-on. There is no need to uninstall Phonon or remove its settings or imported voices.</p>
 <h2>Privacy</h2>
 <p>Speech is generated on this computer. Spoken text and audio are not saved or
 sent over the network. Only update checks and approved update downloads use the

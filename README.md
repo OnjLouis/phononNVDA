@@ -6,10 +6,10 @@ included, with no first-use download required.
 
 ## Changelog
 
-### 1.0.11 (prerelease)
+### 1.0.11
 
 - Updated to Gradium's [Phonon 0.8.2 text rules](https://github.com/gradium-ai/xn-ptts/releases/tag/v0.8.2), including clearer decimal ranges and Spanish and Portuguese ordinals. English still reads UK currency in pounds and pence.
-- The voices and five supported languages are unchanged. Install this prerelease manually to try the new readings. Automatic updates continue to use the stable release channel.
+- The voices and five supported languages are unchanged. [Return to 1.0.10](#return-to-version-1010) if the new readings work less well for you.
 
 ### 1.0.10
 
@@ -130,6 +130,14 @@ Updates require a valid Phonon signature and matching package identity, version,
 size and hash. Downloads are staged outside the add-ons folder and installed by
 NVDA after your approval. Restart NVDA when prompted. Saved speech settings are
 kept.
+
+## Return To Version 1.0.10
+
+1. In NVDA Settings, open **Phonon**, set **Check for updates** to **Never**, and save. This prevents automatic update prompts while you use the older version.
+2. [Download Phonon for NVDA 1.0.10](https://github.com/OnjLouis/phononNVDA/releases/download/v1.0.10/phonon-1.0.10.nvda-addon). Open the downloaded file, confirm the replacement, and restart NVDA.
+3. Keep automatic checks off while you want to stay on 1.0.10. Turn them back on when you are ready to try a newer version.
+
+Install 1.0.10 over the current add-on. There is no need to uninstall Phonon or remove its settings or imported voices.
 
 ## Privacy
 
