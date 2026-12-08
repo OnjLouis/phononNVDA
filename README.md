@@ -6,6 +6,11 @@ included, with no first-use download required.
 
 ## Changelog
 
+### 1.0.11 (prerelease)
+
+- Updated to Gradium's [Phonon 0.8.2 text rules](https://github.com/gradium-ai/xn-ptts/releases/tag/v0.8.2), including clearer decimal ranges and Spanish and Portuguese ordinals. English still reads UK currency in pounds and pence.
+- The voices and five supported languages are unchanged. Install this prerelease manually to try the new readings. Automatic updates continue to use the stable release channel.
+
 ### 1.0.10
 
 - Speech can start sooner when NVDA's **Trim leading silence in speech audio** is enabled. Explicit pauses are unchanged.

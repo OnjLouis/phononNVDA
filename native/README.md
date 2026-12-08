@@ -36,10 +36,19 @@ Apply `ptts-vulkan-adapters.patch` at the source root after the other patches.
 It exposes adapter discovery and selection and retries compatible mapped
 memory types on an out-of-device-memory error from the preferred type.
 
-Apply `ptts-temperature.patch` last. It backports the desktop sampling
+Apply `ptts-temperature.patch`. It backports the desktop sampling
 temperature export from Gradium's merged [PR 314](https://github.com/gradium-ai/xn-ptts/pull/314)
 (David Blum, MIT OR Apache-2.0), without changing the sampling seed or adding
 a new runtime dependency.
+
+Apply `ptts-normalization-0.8.2.patch` last, after both the platform and
+voice import patches. It takes the entire text preprocessor from
+[Gradium's Phonon 0.8.2](https://github.com/gradium-ai/xn-ptts/tree/523370051ad9e199ea59f18f94172dde1200f080),
+under MIT OR Apache-2.0, and carries forward English pounds, pence, and penny
+handling. It does not update the model, voice data or C interface. The add-on
+still selects only the five languages the bundled model was trained to speak.
+The lockfile change registers the existing local voice-import crate; no
+registry dependencies change.
 
 Build `ptts-ffi` in release mode with a Rust Windows toolchain. This candidate
 uses Rust 1.98.0's `x86_64-pc-windows-gnullvm` toolchain and LLVM-MinGW, with
