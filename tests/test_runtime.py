@@ -17,12 +17,25 @@ class DLL:
         return True
 
 
+class RejectingDLL(DLL):
+    def __init__(self, error):
+        super().__init__()
+        self.error = error
+
+    def ptts_speak(self, *args):
+        return False
+
+    def ptts_last_error(self, handle):
+        return self.error
+
+
 class RuntimeTests(unittest.TestCase):
     def setUp(self):
         self.engine = runtime.Engine.__new__(runtime.Engine)
         self.engine._owner = threading.get_ident()
         self.engine._handle = 1
         self.engine._dll = DLL()
+        self.engine.backend = "GPU (Vulkan)"
 
     def test_c_bool_and_result_match_the_native_header(self):
         self.assertEqual(C.sizeof(C.c_bool), 1)
@@ -45,6 +58,27 @@ class RuntimeTests(unittest.TestCase):
         for text in ('', '\0', 'x' * (runtime.MAX_INPUT + 1)):
             with self.subTest(length=len(text)), self.assertRaises(runtime.NativeError):
                 self.engine.speak(text, 'Freya', 'en', threading.Event(), lambda *a: True)
+
+    def test_native_empty_normalization_is_a_silent_success(self):
+        self.engine._dll = RejectingDLL(b"nothing to synthesize: the text is empty")
+        with patch.object(self.engine._dll, "ptts_speak", wraps=self.engine._dll.ptts_speak) as speak:
+            result = self.engine.speak("\U0001f44d", "Freya", "en", threading.Event(), self.fail)
+            self.assertEqual(result.samples, 0)
+            speak.assert_called_once()
+
+    def test_genuine_native_failure_does_not_log_speech_text(self):
+        self.engine._dll = RejectingDLL(b"vulkan: queue submission: ERROR_DEVICE_LOST private input")
+        with self.assertRaises(runtime.NativeError) as caught:
+            self.engine.speak("private input", "Freya", "en", threading.Event(), self.fail)
+        message = str(caught.exception)
+        self.assertIn("GPU (Vulkan)", message)
+        self.assertIn("ERROR_DEVICE_LOST", message)
+        self.assertNotIn("private input", message)
+
+    def test_other_native_argument_errors_are_not_ignored(self):
+        self.engine._dll = RejectingDLL(b"nothing to synthesize: the text is too large")
+        with self.assertRaises(runtime.NativeError):
+            self.engine.speak("hello", "Freya", "en", threading.Event(), self.fail)
 
     def test_other_threads_cannot_use_or_free_the_handle(self):
         errors = []

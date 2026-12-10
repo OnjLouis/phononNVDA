@@ -6,6 +6,11 @@ included, with no first-use download required.
 
 ## Changelog
 
+### 1.0.16
+
+- Fixed an unexpected switch to eSpeak NG when Phonon receives a lone emoji or
+  another item that leaves no speakable text. The next item still uses Phonon.
+
 ### 1.0.15
 
 - Added **Smooth Say All** to Speech settings and the synth settings ring. It

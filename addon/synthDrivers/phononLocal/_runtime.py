@@ -20,6 +20,8 @@ BIN = Path(__file__).resolve().parent / "bin"
 FRAME = C.CFUNCTYPE(C.c_bool, C.POINTER(C.c_float), C.c_size_t, C.c_void_p)
 ADAPTER = C.CFUNCTYPE(None, C.c_void_p, C.c_char_p, C.c_void_p)
 ADAPTER_ID_BYTES = 16
+_EMPTY_SPEECH = "nothing to synthesize: the text is empty"
+_VULKAN_FAILURE_CODES = ("ERROR_DEVICE_LOST", "ERROR_OUT_OF_DEVICE_MEMORY", "ERROR_OUT_OF_HOST_MEMORY")
 _DLL = None
 _DLL_LOCK = threading.Lock()
 _VULKAN = None
@@ -239,7 +241,14 @@ class Engine:
         if failure:
             raise failure[0]
         if not success and not cancel.is_set():
-            raise NativeError("Phonon's native engine could not generate this utterance.")
+            detail = self._error()
+            if detail == _EMPTY_SPEECH and not result.samples:
+                # Some punctuation and emoji disappear during native normalization.
+                return result
+            # Native error strings can contain request text; log only known status codes.
+            status = next((code for code in _VULKAN_FAILURE_CODES if code in detail), None)
+            suffix = f": {status}" if status else ""
+            raise NativeError(f"Phonon could not generate this utterance ({self.backend}{suffix}).")
         return result
 
     def close(self):
