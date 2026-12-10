@@ -4,6 +4,11 @@
 for English, French, German, Spanish and Portuguese. The model and voices are
 included, with no first-use download required.</p>
 <h2>Changelog</h2>
+<h3>1.0.15</h3>
+<p>Added <strong>Smooth Say All</strong> to Speech settings and the synth
+settings ring. It replaces the FastSMRW-only workaround and is off by default.</p>
+<p>Phonon now ends speech more reliably when text ends in a closing parenthesis,
+semicolon or colon. Pauses within a sentence are unchanged.</p>
 <h3>1.0.12</h3>
 <p>Added <strong>Volume boost</strong> to Speech settings and the synth settings ring. It is off by default and adds up to about 3.5 dB while softening loud peaks.</p>
 <p>With NVDA's <strong>Say All reading unit</strong> set to Sentence or Default,
@@ -91,6 +96,12 @@ settings. <strong>Default</strong> leaves Phonon's audio unchanged.
 <strong>Shorter</strong> trims sustained quiet gaps, and <strong>Longer</strong> adds
 time to sustained gaps between spoken sounds. These options do not change
 punctuation or explicit pauses requested by NVDA.</p>
+<p><strong>Smooth Say All</strong> keeps visually wrapped sentences together in
+supported Windows text fields and documents when Phonon is selected. Real
+paragraph breaks and ordinary arrow-key navigation are unchanged.
+NVDA's <strong>Line</strong> reading unit still reads one displayed line at a
+time. If an app does not expose the necessary text boundaries, NVDA reads
+as before.</p>
 <p><strong>Voice variation</strong> is experimental and is available in Speech
 settings and the synth settings ring. <strong>Default</strong> keeps Phonon's
 usual sound. <strong>Less</strong> and <strong>More</strong> change how much the

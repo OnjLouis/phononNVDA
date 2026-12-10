@@ -50,6 +50,13 @@ still selects only the five languages the bundled model was trained to speak.
 The lockfile change registers the existing local voice-import crate; no
 registry dependencies change.
 
+Apply `ptts-terminal-punctuation.patch` after the 0.8.2 text rules. It
+backports Gradium's [PR 432](https://github.com/gradium-ai/xn-ptts/pull/432)
+from 0.8.3 with a regression test. A terminal pause mark no longer leaves
+the model waiting for more text; mid-sentence pauses remain unchanged.
+The backport retains upstream's MIT OR Apache-2.0 terms and the existing
+model, catalogue and C interface.
+
 Build `ptts-ffi` in release mode with a Rust Windows toolchain. This candidate
 uses Rust 1.98.0's `x86_64-pc-windows-gnullvm` toolchain and LLVM-MinGW, with
 `-C target-cpu=x86-64-v3` and stripped symbols. Remap build paths when compiling

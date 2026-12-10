@@ -6,6 +6,12 @@ included, with no first-use download required.
 
 ## Changelog
 
+### 1.0.15
+
+- Added **Smooth Say All** to Speech settings and the synth settings ring. It
+  replaces the FastSMRW-only workaround and is off by default.
+- Speech ends more reliably after a closing parenthesis, semicolon or colon.
+
 ### 1.0.12
 
 - Added **Volume boost** to Speech settings and the synth settings ring. It is off by default and adds up to about 3.5 dB while softening loud peaks.
@@ -105,6 +111,12 @@ level. Volume 0 still mutes speech.
 **Default** leaves Phonon's audio unchanged. **Shorter** trims sustained quiet
 gaps, and **Longer** adds time to sustained gaps between spoken sounds.
 These options do not change punctuation or explicit pauses requested by NVDA.
+
+**Smooth Say All** keeps visually wrapped sentences together in supported
+Windows text fields and documents when Phonon is selected. Real paragraph
+breaks, ordinary arrow-key navigation, and NVDA's explicit **Line** reading
+unit are unchanged. Unsupported apps use normal NVDA reading.
+
 Audio plays through NVDA's selected output device. Shift pauses or resumes;
 Control stops speech. The engine finishes its current calculation before
 starting replacement speech, so responsiveness depends on the processor.

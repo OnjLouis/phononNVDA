@@ -42,6 +42,7 @@ class SynthDriver(BaseSynth):
         BaseSynth.PitchSetting(), BaseSynth.VolumeSetting(),
         BooleanDriverSetting("volumeBoost", "Volume &boost", availableInSettingsRing=True, defaultVal=False),
         DriverSetting("pauseLength", "Pa&use length", availableInSettingsRing=True, defaultVal="default"),
+        BooleanDriverSetting("smoothSayAll", "Smoo&th Say All", availableInSettingsRing=True, defaultVal=False),
         DriverSetting("voiceVariation", "Voice variatio&n", availableInSettingsRing=True, defaultVal="default"),
     )
     supportedCommands = {IndexCommand, PitchCommand, BreakCommand, CharacterModeCommand, LangChangeCommand}
@@ -66,6 +67,7 @@ class SynthDriver(BaseSynth):
         self._rate, self._pitch, self._volume, self._rateBoost = 50, 50, 100, False
         self._volumeBoost = False
         self._pauseLength = "default"
+        self._smoothSayAll = False
         self._voiceVariation = "default"
         self._lock = threading.Lock()
         self._control = threading.RLock()
@@ -233,6 +235,12 @@ class SynthDriver(BaseSynth):
 
     def _set_pauseLength(self, value):
         self._pauseLength = value if value in PAUSE_LENGTHS else "default"
+
+    def _get_smoothSayAll(self):
+        return self._smoothSayAll
+
+    def _set_smoothSayAll(self, value):
+        self._smoothSayAll = bool(value)
 
     def _get_availableVoicevariations(self):
         return OrderedDict((mode, StringParameterInfo(mode, label))

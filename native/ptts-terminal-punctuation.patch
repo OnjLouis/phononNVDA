@@ -1,0 +1,60 @@
+diff --git a/ptts/src/preprocess.rs b/ptts/src/preprocess.rs
+index d682710..af78851 100644
+--- a/ptts/src/preprocess.rs
++++ b/ptts/src/preprocess.rs
+@@ -1282,3 +1282,4 @@ fn is_single_quote(c: char) -> bool {
+ /// whitespace on either side become commas, which is how the model is asked to pause. A `:`
+-/// between two non-space characters, as in `10:30`, is kept.
++/// between two non-space characters, as in `10:30`, is kept. One that ends the text is dropped
++/// instead, so the text ends on its last word.
+ ///
+@@ -1546,3 +1547,10 @@ pub fn normalize_text(input: &str, lang: Lang, rules: Rules) -> String {
+     }
+-    let text = res.into_string();
++    // A bracket, semicolon or colon that ends the text became a comma above. Drop it, so the
++    // text ends on its last word and the prompt closes it with a full stop: a text left ending on
++    // a comma can keep the model talking after it.
++    let mut text = res.into_string();
++    if text.ends_with(',') {
++        text.pop();
++        text.truncate(text.trim_end().len());
++    }
+     let text = rewrite::rewrite_text(&text, lang, rules, |w| spell_symbols(w, lang, rules));
+@@ -1965,2 +1973,16 @@ fn split_slash(word: &str, lang: Lang) -> Option<String> {
+ mod tests {
++    #[test]
++    fn terminal_pauses_end_on_the_last_word() {
++        for (input, expected) in [
++            ("hello (world)", "hello, world"),
++            ("this is a note;", "this is a note"),
++            ("this is a note:", "this is a note"),
++            ("this is a note,", "this is a note"),
++            ("time: 10:30", "time, 10:30"),
++            ("hello (world) again", "hello, world, again"),
++        ] {
++            assert_eq!(Normalize::for_lang(Lang::En).apply(input), expected, "{input}");
++        }
++    }
++
+     use super::*;
+@@ -2003,6 +2025,8 @@ mod tests {
+             ("a :b", "a, b"),
+-            ("note:", "note,"),
++            ("note:", "note"),
+             (":start", ", start"),
+             ("; leading", ", leading"),
+-            ("hello (world)", "hello, world,"),
++            ("hello (world)", "hello, world"),
++            ("audio and video editing, etc.)", "audio and video editing, etc"),
++            ("the novice Nicklas Backstrom;", "the novice Nicklas Backstrom"),
+             // Surrounding whitespace is absorbed into the comma replacement.
+@@ -2289,3 +2313,3 @@ mod tests {
+             ("Write to jane.smith@gmail.com!", "Write to jane dot smith at gmail dot com!"),
+-            ("Mail (jane+tag@gmail.com)", "Mail, jane plus tag at gmail dot com,"),
++            ("Mail (jane+tag@gmail.com)", "Mail, jane plus tag at gmail dot com"),
+             ("user@host @home", "user at host at home"),
+@@ -2518,3 +2542,3 @@ mod tests {
+         assert_eq!(Normalize::OFF.apply("a@b (c)"), "a@b (c)");
+-        assert_eq!(Normalize::for_lang(Lang::En).apply("a@b (c)"), "a at b, c,");
++        assert_eq!(Normalize::for_lang(Lang::En).apply("a@b (c)"), "a at b, c");
+         assert_eq!(Normalize::for_lang(Lang::Fr).apply("a@b"), "a arobaze b");
