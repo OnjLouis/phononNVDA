@@ -113,13 +113,14 @@ class _UIAChunkInfo(UIATextInfo):
 
 class _EditOverlay(Edit):
     def _get_TextInfo(self):
-        info = super()._get_TextInfo()
+        info = super().TextInfo
         return _EditChunkInfo if info is EditTextInfo else info
 
 
 class _UIAOverlay(UIA):
     def _get_TextInfo(self):
-        info = super()._get_TextInfo()
+        # Word and other providers can supply TextInfo directly, without a getter.
+        info = super().TextInfo
         return _UIAChunkInfo if info is UIATextInfo else info
 
 

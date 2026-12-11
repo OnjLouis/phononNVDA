@@ -78,7 +78,18 @@ class ChunkTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.synth = NS(name="phononLocal", smoothSayAll=True)
-        edit, uia = type("Edit", (), {}), type("UIA", (), {})
+        class Edit:
+            def _get_TextInfo(self):
+                return NativeEdit
+
+            TextInfo = property(_get_TextInfo)
+
+        class UIA:
+            def _get_TextInfo(self):
+                return NativeUIA
+
+            TextInfo = property(_get_TextInfo)
+
         units = NS(UNIT_LINE="line", UNIT_SENTENCE="sentence", UNIT_PARAGRAPH="paragraph",
                    UNIT_CHARACTER="character", UNIT_READINGCHUNK="readingChunk")
         roles = NS(EDITABLETEXT="edit", DOCUMENT="document")
@@ -88,8 +99,8 @@ class ChunkTests(unittest.TestCase):
             "controlTypes": NS(State=NS(PROTECTED="protected"), Role=roles),
             "textUtils": NS(WCHAR_ENCODING="utf-16-le", icu=NS(calculateSentenceOffsets=offsets)),
             "comtypes": NS(COMError=type("COMError", (Exception,), {})),
-            "NVDAObjects.window.edit": NS(Edit=edit, EditTextInfo=NativeEdit),
-            "NVDAObjects.UIA": NS(UIA=uia, UIATextInfo=NativeUIA),
+            "NVDAObjects.window.edit": NS(Edit=Edit, EditTextInfo=NativeEdit),
+            "NVDAObjects.UIA": NS(UIA=UIA, UIATextInfo=NativeUIA),
         }
         addon = Path(os.environ.get("PHONON_LOCAL_ADDON_ROOT", Path(__file__).resolve().parents[1] / "addon"))
         spec = importlib.util.spec_from_file_location("phononReadingChunks", addon / "globalPlugins" / "phononReadingChunks.py")
@@ -146,6 +157,19 @@ class ChunkTests(unittest.TestCase):
         info = self.mod._UIAChunkInfo("a" * (self.mod.MAX_TEXT_UNITS + 10))
         self.assertEqual(info.move("readingChunk", 1, endPoint="end"), 1)
         self.assertEqual(info.end, 11)
+
+    def test_overlay_preserves_specialized_text_info(self):
+        self.synth.name = "espeak"
+        for base, overlay, generic, chunk in (
+            (self.mod.Edit, self.mod._EditOverlay, NativeEdit, self.mod._EditChunkInfo),
+            (self.mod.UIA, self.mod._UIAOverlay, NativeUIA, self.mod._UIAChunkInfo),
+        ):
+            with self.subTest(provider=base.__name__):
+                specialized = type("SpecializedTextInfo", (generic,), {})
+                provider = type("SpecializedProvider", (base,), {"TextInfo": specialized})
+                obj = type("Composite", (overlay, provider), {})()
+                self.assertIs(obj._get_TextInfo(), specialized)
+                self.assertIs(overlay()._get_TextInfo(), chunk)
 
     def test_overlay_scopes_by_provider_not_application(self):
         select = self.mod.GlobalPlugin().chooseNVDAObjectOverlayClasses
