@@ -45,6 +45,16 @@ _SAMPLES = {
     "de": "Guten Tag. So klingt die ausgewählte Stimme.",
     "es": "Hola. Así suena la voz seleccionada.",
     "pt": "Olá. Esta é uma amostra da voz selecionada.",
+    "ar": "مرحبًا، هذه عينة من الصوت الذي اخترته.",
+    "fi": "Hei. Kuuntelet valitsemasi äänen näytettä.",
+    "hi": "नमस्ते। यह चुनी हुई आवाज़ का एक नमूना है।",
+    "it": "Ciao. Questo è un esempio della voce selezionata.",
+    "ja": "こんにちは。選択した音声のサンプルです。",
+    "ko": "안녕하세요. 선택하신 음성의 예시입니다.",
+    "no": "Hei. Her er en prøve på stemmen du valgte.",
+    "nl": "Hallo. Dit is een voorbeeld van de gekozen stem.",
+    "pl": "Dzień dobry. To jest próbka wybranego głosu.",
+    "sv": "Hej. Det här är ett prov på den valda rösten.",
 }
 
 
@@ -57,7 +67,7 @@ def _voiceDetails(parent, locales, name, data, existing=None):
             naming.SetValue(name)
         languages = [_("Choose a language")] + [languageHandler.getLanguageDescription(code) or code for code in locales]
         choice = helper.addLabeledControl(_("Spoken &language:"), wx.Choice, choices=languages)
-        choice.SetSelection(locales.index(existing) + 1 if existing else 0)
+        choice.SetSelection(locales.index(existing) + 1 if existing in locales else 0)
         play = helper.addItem(wx.Button(form, label=_("&Preview voice")))
         stop = helper.addItem(wx.Button(form, label=_("&Stop preview")))
         stop.Disable()
@@ -87,7 +97,8 @@ def _voiceDetails(parent, locales, name, data, existing=None):
             nonlocal player
             selected = choice.GetSelection()
             locale = locales[selected - 1] if selected > 0 else "en_US"
-            sample = _SAMPLES.get(locale.split("_")[0], _SAMPLES["en"])
+            code = _runtime.language(locale)
+            sample = _SAMPLES[code]
             device = config.conf["audio"]["outputDevice"]
             player = nvwave.WavePlayer(1, _runtime.SAMPLE_RATE, 16, outputDevice=device)
             output = player
@@ -100,7 +111,8 @@ def _voiceDetails(parent, locales, name, data, existing=None):
                 engine = None
                 failed = False
                 try:
-                    engine = _runtime.Engine()
+                    model = _runtime.import_model(locale, _runtime.language_models(_runtime.MODEL))
+                    engine = _runtime.Engine(model=model, locale=code)
                     processor = Processor(50, 50, 100, False)
 
                     def feed(pcm, count):
@@ -158,7 +170,9 @@ def _manageVoices(parent):
         dialog.SetEscapeId(wx.ID_CLOSE)
         dialog.SetSizerAndFit(helper.sizer)
         entries = ()
-        locales = sorted(_imports.LOCALES, key=lambda code: languageHandler.getLanguageDescription(code) or code)
+        def installedLocales():
+            return sorted(_runtime.import_locales(_runtime.language_models(_runtime.MODEL)),
+                          key=lambda code: languageHandler.getLanguageDescription(code) or code)
 
         def updateRemoval(event=None):
             remove.Enable(voices.GetSelection() != wx.NOT_FOUND)
@@ -171,8 +185,13 @@ def _manageVoices(parent):
             except OSError:
                 entries = ()
                 _reportVoiceError(_("Phonon could not read the imported voice folder."))
-            voices.Set([_("{name}, {language}").format(name=voice.name,
-                language=languageHandler.getLanguageDescription(voice.locale) or voice.locale) for voice in entries])
+            available = set(installedLocales())
+            labels = []
+            for voice in entries:
+                label = _("{name}, {language}").format(name=voice.name,
+                    language=languageHandler.getLanguageDescription(voice.locale) or voice.locale)
+                labels.append(label if voice.locale in available else _("{voice}; language pack not installed").format(voice=label))
+            voices.Set(labels)
             if entries:
                 voices.SetSelection(next((index for index, voice in enumerate(entries) if voice.id == preferred), 0))
             updateRemoval()
@@ -188,10 +207,10 @@ def _manageVoices(parent):
                 path = Path(picker.GetPath())
             try:
                 data = _imports.read_source(path)
-                details = _voiceDetails(dialog, locales, path.stem[:_imports.MAX_NAME], data)
+                details = _voiceDetails(dialog, installedLocales(), path.stem[:_imports.MAX_NAME], data)
                 if details is None:
                     return
-                voice = _imports.save_voice(root, data, *details, _runtime.validate_import)
+                voice = _imports.save_voice(root, data, *details, lambda draft: _runtime.validate_import(draft, details[1]))
             except (OSError, ValueError, _runtime.NativeError):
                 _reportVoiceError(_("Could not import this voice. Choose a compatible Phonon .safetensors file and enter a valid name."))
                 return
@@ -204,11 +223,13 @@ def _manageVoices(parent):
                 return
             voice = entries[index]
             try:
-                details = _voiceDetails(dialog, locales, voice.name, _imports.read_voice(root, voice.id), voice.locale)
+                data = _imports.read_voice(root, voice.id)
+                details = _voiceDetails(dialog, installedLocales(), voice.name, data, voice.locale)
                 if details is not None:
+                    _runtime.validate_import(data, details[1])
                     _imports.update_locale(root, voice.id, details[1])
                     refresh(voice.id)
-            except (OSError, ValueError):
+            except (OSError, ValueError, _runtime.NativeError):
                 _reportVoiceError(_("Could not change the language of this voice."))
             voices.SetFocus()
 
@@ -390,9 +411,9 @@ class PhononSettingsPanel(gui.settingsDialogs.SettingsPanel):
         if _language_packs.CATALOGUE.is_file():
             self.languages = helper.addItem(wx.Button(self, label=_("Manage &languages...")))
             self.languages.Bind(wx.EVT_BUTTON, self.onManageLanguages)
+        self.imports = helper.addItem(wx.Button(self, label=_("&Manage imported voices...")))
+        self.imports.Bind(wx.EVT_BUTTON, self.onManage)
         if _runtime.WINDOWS:
-            self.imports = helper.addItem(wx.Button(self, label=_("&Manage imported voices...")))
-            self.imports.Bind(wx.EVT_BUTTON, self.onManage)
             self.interval = helper.addLabeledControl(_("Check for &updates:"), wx.Choice,
                                                    choices=[_("Never"), _("Hourly"), _("Daily")])
             self.interval.SetName(_("Check for updates"))

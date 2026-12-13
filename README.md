@@ -7,6 +7,15 @@ available as optional downloads and work offline once installed.
 
 ## Changelog
 
+### 2.0.2
+
+- Import and preview voices for downloaded languages. Removing a language pack
+  pauses use of its imports without deleting them. Reinstall the pack or change
+  the voice's language in Manage Imported Voices.
+- When NVDA supplies a language tag for an installed pack, a bundled voice can
+  hand that text to a voice from the pack. Untagged text keeps the selected voice.
+- The Linux edition now offers Manage Imported Voices.
+
 ### 2.0
 
 - Added ten downloadable languages and 58 new voices. The original five
@@ -97,7 +106,7 @@ available as optional downloads and work offline once installed.
 
 ## Requirements and Setup
 
-Requires 64-bit NVDA 2026.2 or later, Windows 10 or later and an AVX2-capable
+Requires 64-bit NVDA 2026.1 or later, Windows 10 or later and an AVX2-capable
 processor. Older processors and 32-bit NVDA cannot load this runtime.
 
 Install the add-on and restart NVDA. Open the synthesizer selection dialog with

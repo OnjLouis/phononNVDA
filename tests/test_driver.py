@@ -504,6 +504,46 @@ class DriverTests(unittest.TestCase):
         self.assertEqual(FakeEngine.models[-2:], [(dutch, "nl"), (root, "en")])
         self.assertEqual(len(FakeEngine.closed), 2)
 
+    def test_tagged_downloaded_language_switches_model_without_changing_selected_voice(self):
+        root = Path(self.folder.name)
+        dutch = root / "models" / "nl"
+        (dutch / "voices").mkdir(parents=True)
+        (dutch / "voices" / "Ingrid.safetensors").touch()
+        for name in ("config.json", "tokenizer.json", "model.q8.gguf"):
+            (dutch / name).touch()
+        self.driver.refreshLanguagePacks()
+        self.driver.voice = "Freya"
+        self.driver.speak(["Hello", commands.LangChangeCommand(lang="nl_NL"), "Goedemorgen",
+                           commands.LangChangeCommand(lang="sv_SE"), "No Swedish pack",
+                           commands.LangChangeCommand(lang=None), "Back"])
+        wait_for(lambda: len(FakeEngine.calls) == 4)
+        self.assertEqual(FakeEngine.calls, [("Hello", "Freya", "en"), ("Goedemorgen", "Ingrid", "nl"),
+                           ("No Swedish pack", "Freya", "en"), ("Back", "Freya", "en")])
+        self.assertEqual(self.driver.voice, "Freya")
+
+    def test_pack_removal_hides_an_import_without_deleting_it(self):
+        from synthDrivers.phononLocal import _imports
+        root = Path(self.folder.name)
+        imports = root / "imported-voices"
+        voice = _imports.save_voice(imports, b"voice fixture", "Dutch clone", "nl_NL", lambda _: None)
+        dutch = root / "models" / "nl"
+        (dutch / "voices").mkdir(parents=True)
+        (dutch / "voices" / "Ingrid.safetensors").touch()
+        for name in ("config.json", "tokenizer.json", "model.q8.gguf"):
+            (dutch / name).touch()
+        with patch.object(_imports, "profile_root", return_value=imports):
+            self.driver.refreshLanguagePacks()
+            self.assertIn(voice.id, self.driver.availableVoices)
+            self.driver.voice = voice.id
+            dutch.rename(root / "retired")
+            self.driver.refreshLanguagePacks()
+            self.assertNotIn(voice.id, self.driver.availableVoices)
+            self.assertEqual(self.driver.voice, "Freya")
+            self.assertEqual(_imports.list_voices(imports), (voice,))
+            (root / "retired").rename(dutch)
+            self.driver.refreshLanguagePacks()
+            self.assertIn(voice.id, self.driver.availableVoices)
+
     def test_numeric_controls_clamp_and_persist_values(self):
         self.driver.rate = 150
         self.driver.pitch = -10

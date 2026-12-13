@@ -5,10 +5,12 @@ import os
 from pathlib import Path
 import platform
 import sys
+import tempfile
 import threading
 
 from logHandler import log
 from . import _imports, _language_packs
+from ._voice_languages import MODEL_GROUPS
 
 SAMPLE_RATE = 24000
 MAX_INPUT = 4096
@@ -120,6 +122,7 @@ def _library():
         for name, arguments in (
             ("ptts_validate_imported_voice", [C.c_char_p, C.c_char_p, C.c_size_t]),
             ("ptts_set_imported_voice", [C.c_void_p, C.c_char_p, C.c_size_t]),
+            ("ptts_add_voice", [C.c_void_p, C.c_char_p, C.c_char_p]),
         ):
             function = getattr(library, name, None)
             if function is not None:
@@ -147,10 +150,34 @@ def gpu_adapters():
     return adapters
 
 
-def validate_import(data):
+def import_locales(models):
+    return tuple(code for code in _imports.LOCALES if language(code) in BASE_LANGUAGES or language(code) in models)
+
+
+def import_model(locale, models):
+    code = language(locale)
+    if locale not in _imports.LOCALES:
+        raise NativeError("Select a supported spoken language.")
+    if code in BASE_LANGUAGES:
+        return MODEL
+    if code not in models:
+        raise NativeError("Install the language pack before assigning this voice.")
+    return models[code]
+
+
+def validate_import(data, locale="en_US"):
+    model = import_model(locale, language_models(MODEL))
+    if LINUX:
+        engine = Engine(model=model, locale=locale)
+        try:
+            if not engine._select_import("phonon-draft", data):
+                raise NativeError("This voice is not compatible with the selected Phonon language model.")
+        finally:
+            engine.close()
+        return
     validate = getattr(_library(), "ptts_validate_imported_voice", None)
-    if validate is None or not validate(str(MODEL).encode("utf-8"), data, len(data)):
-        raise NativeError("Phonon cannot import this voice file.")
+    if validate is None or not validate(str(model).encode("utf-8"), data, len(data)):
+        raise NativeError("This voice is not compatible with the selected Phonon language model.")
 
 
 class Engine:
@@ -229,18 +256,31 @@ class Engine:
             if self._rejected_import != voice:
                 try:
                     data = _imports.read_voice(_imports.profile_root(), voice)
-                    select = getattr(self._dll, "ptts_set_imported_voice", None)
-                    if select is not None and select(self._handle, data, len(data)):
+                    if self._select_import(voice, data):
                         self._selected_import = voice
                         return
                 except (OSError, ValueError):
                     pass
                 self._rejected_import = voice
-                log.warning("An imported Phonon voice is unavailable; using Freya for this request.")
-            voice = "Freya"
+                log.warning("An imported Phonon voice is unavailable; using a factory voice for this request.")
+            voice = next((names[0] for code, names in MODEL_GROUPS.items() if language(code) == self._locale), "Freya")
         self._selected_import = None
         if not self._dll.ptts_set_voice(self._handle, voice.encode("utf-8")):
             raise NativeError("Phonon could not select the requested voice.")
+
+    def _select_import(self, name, data):
+        if LINUX:
+            add = getattr(self._dll, "ptts_add_voice", None)
+            if add is None:
+                return False
+            encoded = name.encode("ascii")
+            with tempfile.TemporaryDirectory(prefix="phonon-voice-") as directory:
+                path = Path(directory) / "voice.safetensors"
+                path.write_bytes(data)
+                return bool(add(self._handle, encoded, os.fsencode(path))
+                            and self._dll.ptts_set_voice(self._handle, encoded))
+        select = getattr(self._dll, "ptts_set_imported_voice", None)
+        return select is not None and select(self._handle, data, len(data))
 
     def set_temperature(self, temperature):
         self._check_owner()
@@ -257,8 +297,7 @@ class Engine:
             self._select_voice(voice)
         else:
             self._selected_import = None
-            select = getattr(self._dll, "ptts_set_imported_voice", None)
-            if select is None or not select(self._handle, draft, len(draft)):
+            if not self._select_import("phonon-draft", draft):
                 raise NativeError("Phonon could not preview the selected voice.")
         if not self._dll.ptts_set_language(self._handle, language(locale).encode("ascii")):
             raise NativeError("Phonon could not select the requested language.")

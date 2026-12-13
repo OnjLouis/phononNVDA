@@ -10,12 +10,12 @@ from uuid import uuid4
 
 import globalVars
 
-from ._voice_languages import GROUPS
+from ._voice_languages import GROUPS, MODEL_GROUPS
 
 MAX_BYTES = 4 * 1024 * 1024
 MAX_VOICES = 64
 MAX_NAME = 80
-LOCALES = tuple(code for code in GROUPS if code != "en")
+LOCALES = tuple(code for code in (*GROUPS, *MODEL_GROUPS) if code != "en")
 _ID = re.compile(r"imported-[0-9a-f]{32}\Z")
 _TENSOR = "voice.safetensors"
 _METADATA = "voice.json"

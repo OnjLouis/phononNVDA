@@ -51,6 +51,19 @@ class ImportStoreTests(unittest.TestCase):
             _imports.update_locale(self.root, voice.id, "xx_XX")
         self.assertEqual(_imports.list_voices(self.root), (edited,))
 
+    def test_optional_language_stays_in_metadata_when_pack_is_removed(self):
+        from synthDrivers.phononLocal import _runtime
+
+        self.assertNotIn("sv_SE", _runtime.import_locales({}))
+        self.assertIn("sv_SE", _runtime.import_locales({"sv": self.root}))
+        voice = _imports.add_voice(self.root, self.source, "Test", "sv_SE", lambda _: None)
+        self.assertEqual(_imports.list_voices(self.root), (voice,))
+        with self.assertRaisesRegex(_runtime.NativeError, "Install"):
+            _runtime.import_model("sv_SE", {})
+        self.assertEqual(_imports.read_voice(self.root, voice.id), b"voice bytes")
+        edited = _imports.update_locale(self.root, voice.id, "en_GB")
+        self.assertEqual(edited.id, voice.id)
+
     def test_oversized_file_is_rejected_before_native_validation(self):
         self.source.write_bytes(b"x" * 5)
         with patch.object(_imports, "MAX_BYTES", 4), self.assertRaises(ValueError):

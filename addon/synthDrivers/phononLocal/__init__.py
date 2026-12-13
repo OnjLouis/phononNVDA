@@ -15,7 +15,7 @@ from speech.commands import BreakCommand, CharacterModeCommand, IndexCommand, Pi
 from synthDriverHandler import SynthDriver as BaseSynth, VoiceInfo, synthDoneSpeaking, synthIndexReached
 
 from ._audio import PAUSE_LENGTHS, PauseAdjuster, Processor, boost_pcm, percent, prepare_volume_boost
-from ._runtime import BASE_LANGUAGES, Engine, MODEL, NativeError, SAMPLE_RATE, WINDOWS, available, language, language_models
+from ._runtime import BASE_LANGUAGES, Engine, MODEL, NativeError, SAMPLE_RATE, WINDOWS, available, import_locales, language, language_models
 from ._sequence import events
 from . import _imports, _settings
 from ._voice_languages import GROUPS, MODEL_GROUPS, normalise
@@ -113,7 +113,9 @@ class SynthDriver(BaseSynth):
         except OSError:
             log.warning("Phonon could not read its imported voice catalogue.")
             return voices
-        voices.update((voice.id, VoiceInfo(voice.id, voice.name, language=voice.locale)) for voice in imported)
+        available_locales = import_locales(self._models)
+        voices.update((voice.id, VoiceInfo(voice.id, voice.name, language=voice.locale))
+                      for voice in imported if voice.locale in available_locales)
         return voices
 
     @staticmethod
@@ -325,11 +327,11 @@ class SynthDriver(BaseSynth):
         if current:
             synthDoneSpeaking.notify(synth=self)
 
-    def _render(self, engine, epoch, job, settings, prepared):
+    def _render(self, engine_for, primary_model, epoch, job, settings, prepared):
         if not self._current(epoch):
             return
         voice, rate, pitch, volume, boost, volume_boost, pause_length, voice_variation = settings
-        engine.set_temperature(VOICE_VARIATIONS[voice_variation][1])
+        previous_engine = None
         voice_locale = self._voice_language(voice)
         locale = voice_locale
         trim_leading_silence = self._trim_leading_silence
@@ -346,14 +348,35 @@ class SynthDriver(BaseSynth):
                 pitch = percent(value)
             elif kind == "language":
                 requested = language(value or voice_locale)
-                # A dedicated checkpoint cannot speak the markup language of another model.
-                locale = requested if voice_locale in BASE_LANGUAGES and requested in BASE_LANGUAGES else voice_locale
+                # Keep an explicitly selected dedicated voice, even if the host labels plain text as English.
+                locale = requested if voice_locale in BASE_LANGUAGES else voice_locale
             elif kind == "index":
                 self._feed(epoch, callback=lambda index=value: self._index(epoch, index))
             elif kind == "break":
                 trim_leading_silence = False
                 self._feed(epoch, b"\0\0" * (SAMPLE_RATE * value // 1000))
             elif kind == "text":
+                target_model, target_voice, target_locale = primary_model, voice, locale
+                if locale not in BASE_LANGUAGES and voice_locale in BASE_LANGUAGES:
+                    target_model = self._models.get(locale)
+                    candidate = next((item for item in self._stock_voices.values() if language(item.language) == locale), None)
+                    if target_model is not None and candidate is not None:
+                        target_voice = candidate.id
+                    else:
+                        target_model, target_locale = primary_model, voice_locale
+                try:
+                    engine = engine_for(target_model, target_locale)
+                except (OSError, NativeError):
+                    if target_model == primary_model:
+                        raise
+                    log.warning("Phonon could not open a tagged optional language; using the selected voice.")
+                    target_voice, target_locale = voice, voice_locale
+                    engine = engine_for(primary_model, voice_locale)
+                if not self._current(epoch):
+                    return
+                if engine is not previous_engine:
+                    engine.set_temperature(VOICE_VARIATIONS[voice_variation][1])
+                    previous_engine = engine
                 processor = Processor(rate, pitch, volume, boost, trim_leading_silence)
                 trim_leading_silence = False
                 pauses = PauseAdjuster(pause_length, volume) if volume and pause_length != "default" else None
@@ -366,7 +389,7 @@ class SynthDriver(BaseSynth):
                         data = pauses.process(data)
                     return feed_audio(data)
 
-                engine.speak(value, voice, locale, epoch, consume)
+                engine.speak(value, target_voice, target_locale, epoch, consume)
                 if self._current(epoch):
                     tail = processor.finish()
                     if pauses is not None:
@@ -397,9 +420,20 @@ class SynthDriver(BaseSynth):
 
     def _run(self):
         engine = None
+        current_model = None
+
+        def engine_for(model, locale):
+            nonlocal engine, current_model
+            if engine is None or current_model != model:
+                if engine is not None:
+                    engine.close()
+                    engine = None
+                engine = self._open_model(model, locale if model != MODEL else "en")
+                current_model = model
+            return engine
+
         try:
-            current_model = MODEL
-            engine = self._open_model(current_model, "en")
+            engine_for(MODEL, "en")
             while True:
                 job = self._jobs.get()
                 try:
@@ -411,20 +445,16 @@ class SynthDriver(BaseSynth):
                         requested_model = self._models.get(locale, MODEL)
                         if requested_model == MODEL and (locale not in BASE_LANGUAGES or settings[0] not in self._voices):
                             settings = (self._bundledVoice(), *settings[1:])
-                        if current_model != requested_model:
-                            engine.close()
-                            engine = None
-                            try:
-                                engine = self._open_model(requested_model, locale if requested_model != MODEL else "en")
-                            except (OSError, NativeError):
-                                if requested_model == MODEL or requested_model.exists():
-                                    raise
-                                # A pack may be retired after this request was queued but before its model opens.
-                                requested_model = MODEL
-                                engine = self._open_model(MODEL, "en")
-                                settings = (self._bundledVoice(), *settings[1:])
-                            current_model = requested_model
-                        self._render(engine, epoch, index, settings, prepared)
+                        try:
+                            engine_for(requested_model, locale)
+                        except (OSError, NativeError):
+                            if requested_model == MODEL or requested_model.exists():
+                                raise
+                            # A pack may be retired after the request was queued.
+                            requested_model = MODEL
+                            engine_for(MODEL, "en")
+                            settings = (self._bundledVoice(), *settings[1:])
+                        self._render(engine_for, requested_model, epoch, index, settings, prepared)
                 finally:
                     self._jobs.task_done()
                 if self._jobs.empty():
