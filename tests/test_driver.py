@@ -186,9 +186,11 @@ class FakeEngine:
     temperatures = []
     started = threading.Event()
     closed = []
+    models = []
 
-    def __init__(self, use_gpu=False, gpu_adapter=""):
+    def __init__(self, use_gpu=False, gpu_adapter="", model=None, locale="en"):
         self.owner = threading.get_ident()
+        self.models.append((model, locale))
         self.backend = 'GPU (Vulkan)' if use_gpu else 'CPU'
         self.gpu_name = 'Fixture GPU' if use_gpu else ''
 
@@ -265,6 +267,7 @@ class DriverTests(unittest.TestCase):
             patched.start(); self.addCleanup(patched.stop)
         FakeEngine.calls, FakeEngine.closed = [], []
         FakeEngine.temperatures = []
+        FakeEngine.models = []
         Processor.trim_args.clear()
         FakeEngine.started.clear()
         notice.items.clear(); done.items.clear()
@@ -335,8 +338,8 @@ class DriverTests(unittest.TestCase):
 
     def test_backend_status_distinguishes_gpu_and_cpu_fallback(self):
         class CpuFallback(FakeEngine):
-            def __init__(self, use_gpu=False, gpu_adapter=""):
-                super().__init__(use_gpu=False)
+            def __init__(self, use_gpu=False, gpu_adapter="", model=None, locale="en"):
+                super().__init__(use_gpu=False, model=model, locale=locale)
         for engine, expected in ((FakeEngine, "gpu"), (CpuFallback, "cpu-fallback")):
             with self.subTest(expected=expected), patch.object(driver_module, "Engine", engine), \
                     patch.object(driver_module._settings, "use_gpu", return_value=True):
@@ -437,6 +440,37 @@ class DriverTests(unittest.TestCase):
         wait_for(lambda: len(FakeEngine.calls) == 2)
         self.assertEqual([item[2] for item in FakeEngine.calls], ["fr", "en"])
 
+    def test_only_installed_language_models_are_used_and_switch_back(self):
+        self.driver.terminate()
+        FakeEngine.models.clear()
+        FakeEngine.closed.clear()
+        root = Path(self.folder.name)
+        dutch = root / "models" / "nl"
+        finnish = root / "models" / "fi"
+        for model, name in ((dutch, "Ingrid"), (finnish, "Emmi")):
+            (model / "voices").mkdir(parents=True)
+            (model / "voices" / (name + ".safetensors")).touch()
+            for file in ("config.json", "tokenizer.json"):
+                (model / file).touch()
+        (dutch / "model.q8.gguf").touch()
+        driver = driver_module.SynthDriver()
+        self.addCleanup(driver.terminate)
+        self.assertIn("Ingrid", driver.availableVoices)
+        self.assertNotIn("Emmi", driver.availableVoices)
+        driver.voice = "Ingrid"
+        driver.speak([commands.LangChangeCommand(lang="en_GB"), "goede morgen"])
+        wait_for(lambda: len(FakeEngine.calls) == 1)
+        driver.speak(["dag"])
+        wait_for(lambda: len(FakeEngine.calls) == 2)
+        driver.voice = "Freya"
+        driver.speak(["hello"])
+        wait_for(lambda: len(FakeEngine.calls) == 3)
+        self.assertEqual(FakeEngine.calls, [("goede morgen", "Ingrid", "nl"),
+                           ("dag", "Ingrid", "nl"), ("hello", "Freya", "en")])
+        self.assertEqual(FakeEngine.models[1], (dutch, "nl"))
+        self.assertEqual(len(FakeEngine.models), 3)
+        self.assertEqual(len(FakeEngine.closed), 2)
+
     def test_pause_and_close_are_owned_by_worker(self):
         self.driver.pause(True)
         self.assertTrue(self.driver._player.paused)
@@ -446,6 +480,29 @@ class DriverTests(unittest.TestCase):
         self.assertFalse(self.driver._worker.is_alive())
         self.assertTrue(self.driver._player.closed)
         self.assertEqual(len(FakeEngine.closed), 1)
+
+    def test_add_and_remove_language_keeps_the_same_driver_speaking(self):
+        root = Path(self.folder.name)
+        dutch = root / "models" / "nl"
+        (dutch / "voices").mkdir(parents=True)
+        (dutch / "voices" / "Ingrid.safetensors").touch()
+        for name in ("config.json", "tokenizer.json", "model.q8.gguf"):
+            (dutch / name).touch()
+        self.driver.refreshLanguagePacks()
+        self.driver.locale = "nl_NL"
+        self.assertIn("Ingrid", self.driver.availableVoices)
+        self.driver.voice = "Ingrid"
+        self.driver.speak(["Goedemorgen"])
+        wait_for(lambda: len(FakeEngine.calls) == 1)
+        dutch.rename(root / "retired")
+        self.driver.refreshLanguagePacks()
+        self.assertEqual(self.driver.locale, "all")
+        self.assertNotIn("Ingrid", self.driver.availableVoices)
+        self.driver.speak(["Speech still works"])
+        wait_for(lambda: len(FakeEngine.calls) == 2)
+        self.assertEqual(FakeEngine.calls[1][2], "en")
+        self.assertEqual(FakeEngine.models[-2:], [(dutch, "nl"), (root, "en")])
+        self.assertEqual(len(FakeEngine.closed), 2)
 
     def test_numeric_controls_clamp_and_persist_values(self):
         self.driver.rate = 150

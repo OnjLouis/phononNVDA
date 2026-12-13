@@ -2,9 +2,22 @@
 
 Offline speech using Gradium's multilingual Phonon engine. Includes 102 voices
 for English, French, German, Spanish and Portuguese. The model and voices are
-included, with no first-use download required.
+included, with no first-use download required. Ten more languages are
+available as optional downloads and work offline once installed.
 
 ## Changelog
+
+### 2.0
+
+- Added ten downloadable languages and 58 new voices. The original five
+  languages still work offline straight after installation. Downloaded
+  languages also work offline and stay installed across add-on updates.
+- Manage Languages displays pack sizes and lets you download or remove
+  multiple languages together. Downloads can continue while the dialog is closed.
+
+### 1.0.17
+
+- Preserve NVDA's specialised Word reading when Phonon is installed.
 
 ### 1.0.16
 
@@ -88,16 +101,35 @@ Requires 64-bit NVDA 2026.2 or later, Windows 10 or later and an AVX2-capable
 processor. Older processors and 32-bit NVDA cannot load this runtime.
 
 Install the add-on and restart NVDA. Open the synthesizer selection dialog with
-NVDA+Control+S and choose Phonon. The model and voices are included in the package.
+NVDA+Control+S and choose Phonon. The original five languages are included.
 
 Alternative: [Ollama Speech](https://github.com/OnjLouis/ollamaSpeech).
+
+## Download More Languages
+
+In NVDA Settings, open **Phonon**, then **Manage languages**. The list shows
+the size and status of each pack. Select one or more rows and choose
+**Download selected** or **Remove selected**. Use Control+A to select all rows.
+Closing the dialog does not cancel a download. Reopen it to check progress or
+cancel the job. New voices appear without restarting NVDA. If you remove the
+active voice's pack, Phonon switches to an available voice.
+
+Optional packs include Arabic, Dutch, Finnish, Hindi, Italian, Japanese,
+Korean, Norwegian Bokmal, Polish and Swedish. The five bundled languages
+cannot be removed.
+
+Each choice downloads its own model and voices, and does not change the
+current voice or replace the original five languages. Downloads are verified
+before they are made available. Installed packs are kept outside the add-on
+and remain available offline after an add-on update.
 
 ## Speech Controls
 
 Choose Language filter and Voice in Speech settings or the synth settings ring.
 English Character Voices groups the catalogue's character voices separately
 from British and American English. The filter limits the voice list; it does not
-translate text. The model supports the five languages listed above.
+translate text. For an extra language, select one of that language's voices
+to use its dedicated model.
 
 To add a voice exported from [Gradium Studio](https://github.com/gradium-ai/xn-ptts#download-a-voice-from-gradium-studio),
 open NVDA Settings, Phonon, then **Manage imported voices**. Choose **Add voice**,
@@ -167,8 +199,9 @@ Install 1.0.10 over the current add-on. There is no need to uninstall Phonon or 
 ## Privacy
 
 Speech is generated on this computer. Spoken text and audio are not saved or
-sent over the network. Only update checks and approved update downloads use the
-network. Automatic update checks can be disabled.
+sent over the network. Update checks, approved updates and language packs you
+choose to download are the only network requests. Automatic update checks can
+be disabled.
 
 ## Downloads And Support
 

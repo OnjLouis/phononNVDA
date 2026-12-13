@@ -60,7 +60,8 @@ class SettingsTests(unittest.TestCase):
             "globalPluginHandler": types.SimpleNamespace(GlobalPlugin=object),
             "gui": self.gui, "gui.guiHelper": self.gui.guiHelper,
             "gui.settingsDialogs": self.gui.settingsDialogs, "wx": wx,
-            "isolated_settings_panel._updater": types.SimpleNamespace(GitHubReleaseUpdater=Mock()),
+            "ui": types.SimpleNamespace(message=Mock()),
+            "isolated_settings_panel._updater": types.SimpleNamespace(GitHubReleaseUpdater=Mock(), ExecAndPump=Mock()),
         }
         modules = patch.dict(sys.modules, dependencies)
         modules.start()
@@ -96,8 +97,8 @@ class SettingsTests(unittest.TestCase):
 
     def test_gpu_updates_and_help_have_unique_mnemonics(self):
         labels = [control.label for control in self.panel.children]
-        self.assertEqual(labels, ["Use &GPU acceleration when available", "Graphics &adapter:", "&Status:", "&Manage imported voices...", "Check for &updates:", "&Check for updates now", "&Help"])
-        self.assertEqual([label.split("&", 1)[1][0].lower() for label in labels], ["g", "a", "s", "m", "u", "c", "h"])
+        self.assertEqual(labels, ["Use &GPU acceleration when available", "Graphics &adapter:", "&Status:", "Manage &languages...", "&Manage imported voices...", "Check for &updates:", "&Check for updates now", "&Help"])
+        self.assertEqual([label.split("&", 1)[1][0].lower() for label in labels], ["g", "a", "s", "l", "m", "u", "c", "h"])
         self.assertFalse(self.panel.gpu.GetValue())
         self.assertEqual(self.panel.interval.name, "Check for updates")
         self.assertEqual(self.panel.interval.choices, ["Never", "Hourly", "Daily"])
@@ -114,9 +115,32 @@ class SettingsTests(unittest.TestCase):
                 self.panel.refreshBackend()
                 self.assertIn(expected, self.panel.backend.GetValue())
 
+    def test_manage_languages_is_in_tab_order_before_imports_and_updates(self):
+        catalogue = types.SimpleNamespace(is_file=lambda: True)
+        with (patch.object(self.module._language_packs, "CATALOGUE", catalogue),
+              patch.object(self.module._language_packs, "catalogue", return_value={})):
+            panel = self.module.PhononSettingsPanel()
+            panel.makeSettings(object())
+        self.assertEqual(panel.children[3:6], [panel.languages, panel.imports, panel.interval])
+        self.assertEqual(panel.languages.label, "Manage &languages...")
+        self.assertEqual(panel.languages.bindings["button"], panel.onManageLanguages)
+
+    def test_manage_dialog_receives_complete_catalogue_including_installed_packs(self):
+        packages = self.module._language_packs
+        rows = {
+            "nl": packages.Package("nl", "1", 105_000_000, "ab" * 32),
+            "sv": packages.Package("sv", "1", 104_000_000, "cd" * 32),
+        }
+        with (patch.object(packages, "catalogue", return_value=rows),
+              patch.object(self.module, "_manageLanguages") as manage,
+              patch.object(packages, "download") as download):
+            self.panel.onManageLanguages(None)
+        manage.assert_called_once_with(self.panel, rows)
+        download.assert_not_called()
+
     def test_backend_is_read_only_and_tabbable_after_gpu(self):
         self.assertEqual(self.panel.backend.style, self.module.wx.TE_READONLY | self.module.wx.TE_MULTILINE)
-        self.assertEqual(self.panel.children[:4], [self.panel.gpu, self.panel.adapter, self.panel.backend, self.panel.imports])
+        self.assertEqual(self.panel.children[:5], [self.panel.gpu, self.panel.adapter, self.panel.backend, self.panel.languages, self.panel.imports])
 
     def test_backend_refresh_does_not_rewrite_unchanged_text(self):
         original = self.panel.backend.SetValue

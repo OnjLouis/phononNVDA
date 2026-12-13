@@ -2,6 +2,7 @@
 """Voice/locale facts from Gradium's Phonon catalogue, not voice recordings.
 
 Source: https://huggingface.co/gradium/phonon-voices/blob/0ee17205f254b5abc43b266c8a0f215565c352f7/voices.jsonl
+Additional voices: https://huggingface.co/gradium/phonon-voices/blob/bedb08b99d9e5470eb17fc0005b0049c7e54f748/voices.jsonl
 Copyright Gradium. See CATALOGUE-LICENSE.txt in the add-on root.
 Character voices have language English but no regional locale in the source.
 """
@@ -43,6 +44,19 @@ GROUPS = {
         "Manuela-Lu", "Isadora", "D\u00e9bora", "Rafaela", "Clarice", "Fl\u00e1via",
         "Davi", "Igor", "Kau\u00e3", "Vitor", "Ot\u00e1vio", "Marcelo",
     ),
+}
+
+MODEL_GROUPS = {
+    "ar": ("Asma", "Zainab", "Tala", "Ammar", "Bilal", "Suhaib"),
+    "fi_FI": ("Emmi", "Aino", "Sami", "Petri", "Juha"),
+    "hi_IN": ("Neha", "Priya", "Shreya", "Siddharth", "Aditya", "Rahul"),
+    "it_IT": ("Giulia", "Martina", "Francesca", "Luca", "Matteo", "Corrado"),
+    "ja_JP": ("Yui", "Rina", "Haruka", "Kenji", "Takumi", "Haruto"),
+    "ko_KR": ("Yerin", "Mijin", "Hyesun", "Hyunwoo", "Jinwoo", "Kyungmin"),
+    "nb_NO": ("Hanne", "Marte", "Eirik", "Morten", "Kjetil"),
+    "nl_NL": ("Ingrid", "Eva", "Annemiek", "Thijs", "Rutger", "Maarten"),
+    "pl_PL": ("Karolina", "Marta", "Natalia", "Pawe\u0142", "\u0141ukasz", "Micha\u0142"),
+    "sv_SE": ("Mattias", "Gustav", "Fredrik", "Lovisa", "Maja", "Saga"),
 }
 
 

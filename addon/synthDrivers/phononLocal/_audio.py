@@ -4,6 +4,8 @@ from array import array
 from collections import deque
 from functools import cache
 from itertools import chain
+import importlib.util
+import sys
 
 from ._runtime import SAMPLE_RATE
 
@@ -125,14 +127,31 @@ class PauseAdjuster:
         return b"".join(self._tail) + self._partial
 
 
+@cache
+def _linux_sonic_driver():
+    from synthDrivers import _sonic
+    from ._runtime import BIN
+    # LINDA's inherited wrapper still points at a Windows DLL. Use its API
+    # with our bundled Linux library without changing it for other drivers.
+    spec = importlib.util.spec_from_file_location("_phonon_sonic", _sonic.__file__)
+    driver = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(driver)
+    driver.SONIC_DLL_PATH = str(BIN / "libsonic.so")
+    driver.initialize()
+    return driver
+
+
 class Processor:
     def __init__(self, rate, pitch, volume, boost, trim_leading_silence=False):
-        from synthDrivers import _sonic
-        _sonic.initialize()
         self._mute = percent(volume) == 0
         self._check_decoder_start = trim_leading_silence and not self._mute
         self._has_decoder_start = False
-        self._stream = _sonic.SonicStream(SAMPLE_RATE, 1)
+        if sys.platform == "linux":
+            sonic = _linux_sonic_driver()
+        else:
+            from synthDrivers import _sonic as sonic
+            sonic.initialize()
+        self._stream = sonic.SonicStream(SAMPLE_RATE, 1)
         position = (percent(rate) - 50) / 50
         if boost:
             self._stream.speed = 2 ** (position + 1)

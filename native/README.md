@@ -1,6 +1,13 @@
 # Native Runtime
 
-The add-on uses Gradium's `ptts-ffi` C API from
+## Windows NVDA
+
+When assembling the exact 2.0.0 Windows release from this shared tree,
+apply `native/windows-audio-2.0.0.patch` in a staging copy. The Windows
+package uses NVDA's Sonic wrapper directly, while the shared tree contains
+the Linux adapter used by the LINDA package.
+
+The Windows add-on uses Gradium's `ptts-ffi` C API from
 [`xn-ptts` v0.5.0](https://github.com/gradium-ai/xn-ptts/tree/e851445158f07061f063e3edff0080f9426c0da2).
 The interface is declared in that project's `ptts-ffi/include/ptts.h`.
 Apply `ptts-windows.patch` to that exact source revision before building. The
@@ -64,6 +71,17 @@ redistributable binaries. Do not use the upstream native-CPU default for a
 portable distribution.
 
 Enable `vulkan-adapters` when building `ptts-ffi` to include the adapter API.
+
+## Linux LINDA
+
+The Linux edition uses the unpatched [xn-ptts 0.8.5](https://github.com/gradium-ai/xn-ptts/tree/8ca8cb0bb553eea63c2fa5c14646beffa6b67086)
+CPU runtime. Build `ptts-ffi` with `cargo build --locked --release -p ptts-ffi`
+and `-C target-cpu=x86-64` on x86-64 Linux. The release was built on Debian 13
+and needs glibc 2.39 or newer. Package `libptts_ffi.so` and the Linux build of
+Sonic as `libsonic.so` instead of the Windows DLLs. Use the LINDA manual and
+`platforms = linux` in the manifest. For this target, use the notices in
+`native/Native-Dependencies-Linux.txt` as the package's
+`doc/en/Licenses/Native-Dependencies.txt`.
 The build requires `glslc` on
 PATH to compile xn's shaders. They are embedded in the DLL; end users need
 only a compatible installed Vulkan graphics driver, not a compiler or SDK.

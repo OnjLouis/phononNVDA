@@ -1,0 +1,52 @@
+{
+  "ar": {
+    "sha256": "ffa63f9eb6c6b9aeefd621bb8b0d2e3daa4c26d27fafeae54f62c798849a2ae2",
+    "size": 105007720,
+    "version": "1"
+  },
+  "fi": {
+    "sha256": "4e3c27dc9849b5849af4609ab0e31bc3b389d064cfac6c34b45c866ccef754d2",
+    "size": 104755239,
+    "version": "1"
+  },
+  "hi": {
+    "sha256": "28e2d464bd29b8da21355158048a3c16186f3f40de78b5a0cc1af94f71dcc76d",
+    "size": 105004256,
+    "version": "1"
+  },
+  "it": {
+    "sha256": "71f14e2eef76833c97525aa16ccf06afe7dd541e507aeb126d42768bbcd79336",
+    "size": 104829570,
+    "version": "1"
+  },
+  "ja": {
+    "sha256": "df8744099cdb01569e80cb9bf37afe557b934ca4ee10ca7f5d66e6443701f7d2",
+    "size": 104985227,
+    "version": "1"
+  },
+  "ko": {
+    "sha256": "11c3a4e13e67b3e6bb0a79849d54421eee3ebb4aa48295443b7663c34180dd0f",
+    "size": 104990532,
+    "version": "1"
+  },
+  "nl": {
+    "sha256": "bf954884f1149aa8a9834a888be7834e9a4a5f066b350fcedf7cf920abb46fe7",
+    "size": 104916131,
+    "version": "1"
+  },
+  "no": {
+    "sha256": "f4c4f50003ce893b8a3e6bcb2d226d9e5424bbdbd063873927fd897c74288940",
+    "size": 104745431,
+    "version": "1"
+  },
+  "pl": {
+    "sha256": "6c9638c57c7ffd0a27f4bbf9b4882170c95eddab205ba038933aea9b5255ba83",
+    "size": 104999166,
+    "version": "1"
+  },
+  "sv": {
+    "sha256": "e8b6f8cc672672e957573a95bffe0a0cacf673aa83dbe083c8ed5da28fdf3cd7",
+    "size": 104998197,
+    "version": "1"
+  }
+}

@@ -3,20 +3,29 @@
 import ctypes as C
 import os
 from pathlib import Path
+import platform
 import sys
 import threading
 
 from logHandler import log
-from . import _imports
+from . import _imports, _language_packs
 
 SAMPLE_RATE = 24000
 MAX_INPUT = 4096
 UNIT_CPU = 0
 UNIT_VULKAN = 3
 LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x00000800
-LANGUAGES = frozenset(("en", "fr", "de", "es", "pt"))
+BASE_LANGUAGES = frozenset(("en", "fr", "de", "es", "pt"))
+MODEL_WARMUP = {
+    "ar": "\u0646\u0639\u0645", "fi": "Hei", "hi": "\u0939\u093e\u0901", "it": "Ciao",
+    "ja": "\u306f\u3044", "ko": "\uc548\ub155", "no": "Hei", "nl": "Hallo", "pl": "Tak", "sv": "Hej",
+}
+LANGUAGES = BASE_LANGUAGES | MODEL_WARMUP.keys()
 MODEL = Path(__file__).resolve().parents[2] / "data" / "phonon"
 BIN = Path(__file__).resolve().parent / "bin"
+WINDOWS = sys.platform == "win32"
+LINUX = sys.platform == "linux"
+NATIVE_LIBRARY = BIN / ("libptts_ffi.so" if LINUX else "ptts_ffi.dll")
 FRAME = C.CFUNCTYPE(C.c_bool, C.POINTER(C.c_float), C.c_size_t, C.c_void_p)
 ADAPTER = C.CFUNCTYPE(None, C.c_void_p, C.c_char_p, C.c_void_p)
 ADAPTER_ID_BYTES = 16
@@ -47,19 +56,39 @@ class Result(C.Structure):
 
 
 def supported():
-    return (sys.platform == "win32" and C.sizeof(C.c_void_p) == 8
-            and bool(C.windll.kernel32.IsProcessorFeaturePresent(40)))
+    if C.sizeof(C.c_void_p) != 8:
+        return False
+    if LINUX:
+        return platform.machine() == "x86_64"
+    return WINDOWS and bool(C.windll.kernel32.IsProcessorFeaturePresent(40))
 
 
 def available():
-    return supported() and all(path.is_file() for path in (
-        BIN / "ptts_ffi.dll", BIN / "libunwind.dll", MODEL / "config.json",
-        MODEL / "tokenizer.json", MODEL / "model.safetensors"))
+    return supported() and (not WINDOWS or (BIN / "libunwind.dll").is_file()) and all(
+        path.is_file() for path in (NATIVE_LIBRARY, MODEL / "config.json", MODEL / "tokenizer.json", MODEL / "model.safetensors"))
 
 
 def language(code):
     value = (code or "en").replace("-", "_").split("_", 1)[0].lower()
+    if value == "nb":
+        value = "no"
     return value if value in LANGUAGES else "en"
+
+
+def language_models(root):
+    models = {}
+    for code in MODEL_WARMUP:
+        path = root / "models" / code
+        if ((path / "config.json").is_file() and (path / "tokenizer.json").is_file()
+                and any((path / name).is_file() for name in ("model.q8.gguf", "model.safetensors"))):
+            models[code] = path
+    try:
+        downloaded = _language_packs.installed(_language_packs.model_root(), _language_packs.catalogue())
+    except (OSError, ValueError, _language_packs.PackError):
+        # Missing or invalid optional data must never disable the built-in voices.
+        downloaded = {}
+    models.update(downloaded)
+    return models
 
 
 def _library():
@@ -67,8 +96,11 @@ def _library():
     with _DLL_LOCK:
         if _DLL is not None:
             return _DLL
-        with os.add_dll_directory(str(BIN)):
-            library = C.CDLL(str(BIN / "ptts_ffi.dll"))
+        if WINDOWS:
+            with os.add_dll_directory(str(BIN)):
+                library = C.CDLL(str(NATIVE_LIBRARY))
+        else:
+            library = C.CDLL(str(NATIVE_LIBRARY))
         for name, result, arguments in (
             ("ptts_new", C.c_void_p, [C.c_char_p, C.c_uint32, C.c_char_p]),
             ("ptts_new_vulkan", C.c_void_p, [C.c_char_p, C.c_char_p, C.c_char_p]),
@@ -81,6 +113,8 @@ def _library():
             ("ptts_last_error", C.c_char_p, [C.c_void_p]),
             ("ptts_free", None, [C.c_void_p]),
         ):
+            if LINUX and ("vulkan" in name):
+                continue
             function = getattr(library, name)
             function.restype, function.argtypes = result, arguments
         for name, arguments in (
@@ -96,7 +130,7 @@ def _library():
 
 
 def gpu_adapters():
-    if not supported():
+    if not WINDOWS or not supported():
         return []
     _vulkan_loader()
     library = _library()
@@ -120,20 +154,22 @@ def validate_import(data):
 
 
 class Engine:
-    def __init__(self, model=MODEL, use_gpu=False, gpu_adapter=""):
+    def __init__(self, model=MODEL, use_gpu=False, gpu_adapter="", locale="en"):
         self._owner = threading.get_ident()
         self._handle = None
         self._selected_import = None
         self._rejected_import = None
+        self._locale = language(locale)
         self.backend = 'CPU'
         self.gpu_name = ""
         if not supported():
-            raise NativeError("Phonon requires 64-bit NVDA and an AVX2-capable processor.")
+            raise NativeError("Phonon requires a supported 64-bit processor.")
         try:
             self._dll = _library()
-            if use_gpu:
+            if use_gpu and WINDOWS:
                 with _GPU_INIT_LOCK:
-                    if gpu_adapter not in _GPU_UNAVAILABLE:
+                    gpu_key = (model, gpu_adapter)
+                    if gpu_key not in _GPU_UNAVAILABLE:
                         try:
                             _vulkan_loader()
                             self._open(model, UNIT_VULKAN, gpu_adapter)
@@ -141,7 +177,7 @@ class Engine:
                             self.backend = 'GPU (Vulkan)'
                         except (OSError, NativeError) as error:
                             self.close()
-                            _GPU_UNAVAILABLE.add(gpu_adapter)
+                            _GPU_UNAVAILABLE.add(gpu_key)
                             log.info('Phonon GPU unavailable (%s); using CPU: %s',
                                      self.gpu_name or ('selected adapter' if gpu_adapter else 'automatic'), error)
                             self.gpu_name = ""
@@ -157,10 +193,11 @@ class Engine:
 
     def _open(self, model, unit, adapter=""):
         path = str(model).encode("utf-8")
+        locale = self._locale.encode("ascii")
         if unit == UNIT_VULKAN:
-            self._handle = self._dll.ptts_new_vulkan(path, b"en", bytes.fromhex(adapter) if adapter else None)
+            self._handle = self._dll.ptts_new_vulkan(path, locale, bytes.fromhex(adapter) if adapter else None)
         else:
-            self._handle = self._dll.ptts_new(path, unit, b"en")
+            self._handle = self._dll.ptts_new(path, unit, locale)
         if not self._handle:
             raise NativeError('Phonon could not load its bundled model: ' + self._error())
         if unit == UNIT_VULKAN:
@@ -175,7 +212,8 @@ class Engine:
             samples += count
             return True
         result = Result()
-        if not self._dll.ptts_speak(self._handle, b'A', discard, None, C.byref(result)):
+        sample = MODEL_WARMUP.get(self._locale, "A").encode("utf-8")
+        if not self._dll.ptts_speak(self._handle, sample, discard, None, C.byref(result)):
             raise NativeError('GPU synthesis is unavailable: ' + self._error())
         if not samples:
             raise NativeError('GPU initialization produced no audio.')

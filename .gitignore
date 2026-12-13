@@ -1,5 +1,6 @@
 __pycache__/
 *.pyc
-addon/data/
+addon/data/*
+!addon/data/phonon-language-packs.json
 addon/synthDrivers/phononLocal/bin/
 *.nvda-addon

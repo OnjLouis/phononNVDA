@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 import os
 from pathlib import Path
+import subprocess
 import threading
 
 import addonHandler
@@ -14,13 +15,23 @@ import wx
 import synthDriverHandler
 import languageHandler
 import nvwave
+import ui
 from logHandler import log
 
-from synthDrivers.phononLocal import GROUPS, normalise, stock_voice_files, _imports, _runtime, _settings
+from synthDrivers.phononLocal import GROUPS, MODEL_GROUPS, normalise, stock_voice_files, _imports, _language_packs, _runtime, _settings
 from synthDrivers.phononLocal._audio import Processor
-from ._updater import GitHubReleaseUpdater
+if _runtime.WINDOWS:
+    from ._updater import GitHubReleaseUpdater
 
 addonHandler.initTranslation()
+
+_packJobs = _language_packs.PackJobs()
+
+
+def _refreshLanguageVoices():
+    synth = synthDriverHandler.getSynth()
+    if getattr(synth, "name", None) == "phononLocal":
+        synth.refreshLanguagePacks()
 _updater = None
 
 
@@ -228,44 +239,172 @@ def _manageVoices(parent):
         dialog.Destroy()
 
 
+def _manageLanguages(parent, items):
+    root = _language_packs.model_root()
+    installedOnOpen = _language_packs.installed(root, items)
+    rows = sorted(
+        ((languageHandler.getLanguageDescription(locale) or locale, items[code])
+         for locale in MODEL_GROUPS if (code := _runtime.language(locale)) in items),
+        key=lambda pair: (pair[1].code not in installedOnOpen, pair[0].casefold()),
+    )
+    with wx.Dialog(parent, title=_("Manage Phonon languages"), style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER) as dialog:
+        helper = gui.guiHelper.BoxSizerHelper(dialog, orientation=wx.VERTICAL)
+        listing = helper.addItem(wx.ListCtrl(dialog, style=wx.LC_REPORT, size=(550, 250)))
+        listing.SetName(_("Optional languages"))
+        for index, (label, width) in enumerate(((_("Language"), 185), (_("Download size"), 115), (_("Status"), 230))):
+            listing.InsertColumn(index, label, width=width)
+        for index, (name, item) in enumerate(rows):
+            listing.InsertItem(index, name)
+            listing.SetItem(index, 1, _("{size:.0f} MB").format(size=item.size / 1_000_000))
+        selectAll = helper.addItem(wx.Button(dialog, label=_("Select &all")))
+        download = helper.addItem(wx.Button(dialog, label=_("&Download selected")))
+        remove = helper.addItem(wx.Button(dialog, label=_("&Remove selected")))
+        cancel = helper.addItem(wx.Button(dialog, label=_("Cancel do&wnload")))
+        close = helper.addItem(wx.Button(dialog, wx.ID_CLOSE, label=_("&Close")))
+        dialog.SetEscapeId(wx.ID_CLOSE)
+        dialog.SetSizerAndFit(helper.sizer)
+        timer = wx.Timer(dialog)
+        cached = None
+        installed = {}
+        pending = set()
+        shown = {}
+        labels = {
+            "available": _("Available"), "installed": _("Installed"), "queued": _("Queued"),
+            "downloading": _("Downloading, {percent}%"), "removing": _("Removing"), "cancelled": _("Cancelled"),
+            "download-failed": _("Download failed. Try again."), "remove-failed": _("Could not remove all files. Try again."),
+        }
+
+        def selected(action):
+            result = []
+            row = listing.GetFirstSelected()
+            while row != wx.NOT_FOUND:
+                name, item = rows[row]
+                is_installed = item.code in installed or item.code in pending
+                if is_installed == (action == "remove"):
+                    result.append((name, item))
+                row = listing.GetNextSelected(row)
+            return result
+
+        def update(event=None):
+            nonlocal cached, installed, pending
+            busy, activity = _packJobs.snapshot()
+            stages = {code: state for code, (state, percent) in activity.items()}
+            if cached != stages:
+                cached = stages
+                installed = _language_packs.installed(root, items)
+                pending = {item.code for item in items.values() if _language_packs.removal_pending(root, item)}
+            for index, (name, item) in enumerate(rows):
+                state, percent = activity.get(item.code, ("installed" if item.code in installed else "available", 0))
+                if item.code in pending and state not in ("queued", "removing"):
+                    state = "remove-failed"
+                label = labels[state].format(percent=percent)
+                if shown.get(index) != label:
+                    listing.SetItem(index, 2, label)
+                    shown[index] = label
+            download.Enable(not busy and bool(selected("download")))
+            remove.Enable(not busy and bool(selected("remove")))
+            cancel.Enable(busy)
+            cancelLabel = _("Cancel remo&val") if "removing" in stages.values() else _("Cancel do&wnload")
+            if cancel.GetLabel() != cancelLabel:
+                cancel.SetLabel(cancelLabel)
+            label = _("C&lear selection") if listing.GetSelectedItemCount() == len(rows) else _("Select &all")
+            if selectAll.GetLabel() != label:
+                selectAll.SetLabel(label)
+            selectAll.Enable(bool(rows))
+
+        def start(action):
+            selection = selected(action)
+            if not selection:
+                return
+            if action == "remove" and gui.messageBox(
+                    _("Remove these Phonon languages? {names}").format(names=", ".join(name for name, item in selection)),
+                    _("Manage Phonon languages"), wx.YES_NO | wx.NO_DEFAULT | wx.ICON_QUESTION, parent=dialog) != wx.YES:
+                return
+            names = {item.code: name for name, item in selection}
+            _packJobs.start([item for name, item in selection], action, finished=lambda: None,
+                            changed=lambda: wx.CallAfter(_refreshLanguageVoices),
+                            completed=lambda item: wx.CallAfter(
+                                ui.message, _("{language} is ready.").format(language=names[item.code])))
+            update()
+            listing.SetFocus()
+
+        def setAll(on):
+            for index in range(len(rows)):
+                listing.Select(index, on)
+            update()
+
+        def onSelectAllKey(event):
+            if listing.HasFocus() and event.ControlDown() and event.GetKeyCode() == ord("A"):
+                setAll(True)
+                return
+            event.Skip()
+
+        selectAll.Bind(wx.EVT_BUTTON, lambda event: setAll(listing.GetSelectedItemCount() != len(rows)))
+        for control, action in ((download, "download"), (remove, "remove")):
+            control.Bind(wx.EVT_BUTTON, lambda event, action=action: start(action))
+        cancel.Bind(wx.EVT_BUTTON, lambda event: _packJobs.cancel())
+        close.Bind(wx.EVT_BUTTON, lambda event: dialog.EndModal(wx.ID_CLOSE))
+        listing.Bind(wx.EVT_LIST_ITEM_SELECTED, update)
+        listing.Bind(wx.EVT_LIST_ITEM_DESELECTED, update)
+        dialog.Bind(wx.EVT_CHAR_HOOK, onSelectAllKey)
+        dialog.Bind(wx.EVT_TIMER, update, timer)
+        update()
+        if rows:
+            listing.Select(0)
+        listing.SetFocus()
+        timer.Start(250)
+        try:
+            dialog.ShowModal()
+        finally:
+            timer.Stop()
+
+
 class PhononSettingsPanel(gui.settingsDialogs.SettingsPanel):
     title = _("Phonon")
 
     def makeSettings(self, settingsSizer):
         helper = gui.guiHelper.BoxSizerHelper(self, sizer=settingsSizer)
-        self.gpu = helper.addItem(wx.CheckBox(self, label=_("Use &GPU acceleration when available")))
-        self.gpu.SetValue(_settings.use_gpu())
+        self.gpu = None
         self._adapterScanStarted = False
         self._adapterDestroyed = False
-        self._adapterIds = [_settings.gpu_adapter()]
-        self.adapter = helper.addLabeledControl(_("Graphics &adapter:"), wx.Choice, choices=[])
-        self.adapter.SetName(_("Graphics adapter"))
-        self.applyGraphicsAdapters([])
-        self.gpu.Bind(wx.EVT_CHECKBOX, self.onGraphicsAcceleration)
+        if _runtime.WINDOWS:
+            self.gpu = helper.addItem(wx.CheckBox(self, label=_("Use &GPU acceleration when available")))
+            self.gpu.SetValue(_settings.use_gpu())
+            self._adapterIds = [_settings.gpu_adapter()]
+            self.adapter = helper.addLabeledControl(_("Graphics &adapter:"), wx.Choice, choices=[])
+            self.adapter.SetName(_("Graphics adapter"))
+            self.applyGraphicsAdapters([])
+            self.gpu.Bind(wx.EVT_CHECKBOX, self.onGraphicsAcceleration)
         # Windows skips read-only single-line text controls during Tab navigation.
         self.backend = helper.addLabeledControl(_("&Status:"), wx.TextCtrl,
                                                style=wx.TE_READONLY | wx.TE_MULTILINE)
         self.backend.SetName(_("Status"))
         self.backend.SetValue("")
-        files = stock_voice_files()
-        self._stockCount = sum(normalise(name) in files for names in GROUPS.values() for name in names)
+        self.countStock()
+        self._packStates = {}
         self.countImported()
         self.refreshBackend()
         self._backendTimer = wx.Timer(self)
         self.Bind(wx.EVT_TIMER, self.refreshBackend, self._backendTimer)
         self.Bind(wx.EVT_WINDOW_DESTROY, self.onBackendDestroy)
-        self.imports = helper.addItem(wx.Button(self, label=_("&Manage imported voices...")))
-        self.imports.Bind(wx.EVT_BUTTON, self.onManage)
-        self.interval = helper.addLabeledControl(_("Check for &updates:"), wx.Choice,
-                                               choices=[_("Never"), _("Hourly"), _("Daily")])
-        self.interval.SetName(_("Check for updates"))
-        self.interval.SetSelection(_settings.INTERVALS.index(_settings.update_interval()))
-        self.check = helper.addItem(wx.Button(self, label=_("&Check for updates now")))
-        self.check.Bind(wx.EVT_BUTTON, self.onCheck)
+        if _language_packs.CATALOGUE.is_file():
+            self.languages = helper.addItem(wx.Button(self, label=_("Manage &languages...")))
+            self.languages.Bind(wx.EVT_BUTTON, self.onManageLanguages)
+        if _runtime.WINDOWS:
+            self.imports = helper.addItem(wx.Button(self, label=_("&Manage imported voices...")))
+            self.imports.Bind(wx.EVT_BUTTON, self.onManage)
+            self.interval = helper.addLabeledControl(_("Check for &updates:"), wx.Choice,
+                                                   choices=[_("Never"), _("Hourly"), _("Daily")])
+            self.interval.SetName(_("Check for updates"))
+            self.interval.SetSelection(_settings.INTERVALS.index(_settings.update_interval()))
+            self.check = helper.addItem(wx.Button(self, label=_("&Check for updates now")))
+            self.check.Bind(wx.EVT_BUTTON, self.onCheck)
         self.help = helper.addItem(wx.Button(self, label=_("&Help")))
         self.help.Bind(wx.EVT_BUTTON, self.onHelp)
 
     def onSave(self):
+        if self.gpu is None:
+            return
         _settings.save_use_gpu(self.gpu.GetValue())
         index = self.adapter.GetSelection()
         if 0 <= index < len(self._adapterIds):
@@ -276,6 +415,10 @@ class PhononSettingsPanel(gui.settingsDialogs.SettingsPanel):
             _updater.setInterval(value)
 
     def refreshBackend(self, event=None):
+        states = {code: status for code, (status, percent) in _packJobs.snapshot()[1].items()}
+        if states != self._packStates:
+            self._packStates = states
+            self.countStock()
         synth = synthDriverHandler.getSynth()
         if synth is None or getattr(synth, "name", "") != "phononLocal":
             text = _("Phonon is not running; backend has not been tested.")
@@ -283,7 +426,7 @@ class PhononSettingsPanel(gui.settingsDialogs.SettingsPanel):
             text = {
                 "starting": _("Initializing Phonon."),
                 "gpu": _("GPU (Vulkan)."),
-                "cpu": _("CPU (GPU disabled)."),
+                "cpu": _("CPU (GPU disabled).") if _runtime.WINDOWS else _("CPU."),
                 "cpu-fallback": _("CPU fallback (GPU initialization unavailable)."),
                 "failed": _("Phonon initialization or synthesis failed."),
                 "stopped": _("Phonon is stopped."),
@@ -291,9 +434,14 @@ class PhononSettingsPanel(gui.settingsDialogs.SettingsPanel):
             gpu_name = getattr(synth, "backendGpuName", "")
             if gpu_name and getattr(synth, "backendStatus", "") == "gpu":
                 text = _("GPU (Vulkan): {name}.").format(name=gpu_name)
-        text = _("Built-in voices: {builtIn}. Imported voices: {imported}.").format(
+        summary = _("Built-in voices: {builtIn}. Imported voices: {imported}.").format(
             builtIn=self._stockCount, imported=self._importCount
-        ) + "\n" + text
+        )
+        if self._downloadedLanguages:
+            summary += "\n" + _("Downloaded languages: {languages}.").format(
+                languages=", ".join(self._downloadedLanguages)
+            )
+        text = summary + "\n" + text
         if self.backend.GetValue() != text:
             self.backend.SetValue(text)
 
@@ -302,6 +450,28 @@ class PhononSettingsPanel(gui.settingsDialogs.SettingsPanel):
             self._importCount = len(_imports.list_voices(_imports.profile_root()))
         except OSError:
             self._importCount = _("Unavailable")
+
+    def countStock(self):
+        files = stock_voice_files()
+        self._stockCount = sum(normalise(name) in files for names in GROUPS.values() for name in names)
+        try:
+            installed = _language_packs.installed(_language_packs.model_root(), _language_packs.catalogue())
+        except (OSError, ValueError, _language_packs.PackError):
+            installed = {}
+        self._downloadedLanguages = sorted(
+            (languageHandler.getLanguageDescription(locale) or locale
+             for locale in MODEL_GROUPS if _runtime.language(locale) in installed),
+            key=str.casefold,
+        )
+
+    def onManageLanguages(self, event):
+        try:
+            items = _language_packs.catalogue()
+        except (OSError, ValueError, _language_packs.PackError):
+            _reportVoiceError(_("The Phonon language pack list is unavailable."))
+            return
+        if items:
+            _manageLanguages(self, items)
 
     def onManage(self, event):
         _manageVoices(self)
@@ -316,6 +486,8 @@ class PhononSettingsPanel(gui.settingsDialogs.SettingsPanel):
         self.onGraphicsAcceleration(None)
 
     def onGraphicsAcceleration(self, event):
+        if self.gpu is None:
+            return
         enabled = self.gpu.GetValue()
         self.adapter.Enable(enabled and len(self._adapterIds) > 1)
         if not enabled or self._adapterScanStarted:
@@ -363,7 +535,13 @@ class PhononSettingsPanel(gui.settingsDialogs.SettingsPanel):
         addon = addonHandler.getCodeAddon()
         path = addon.getDocFilePath() if addon is not None else None
         if path:
-            os.startfile(path)
+            try:
+                if _runtime.WINDOWS:
+                    os.startfile(path)
+                else:
+                    subprocess.Popen(["xdg-open", path])
+            except OSError:
+                gui.messageBox(_("The Phonon manual could not be opened."), _("Phonon help"), wx.OK | wx.ICON_ERROR)
         else:
             gui.messageBox(_("The Phonon manual could not be found."), _("Phonon help"), wx.OK | wx.ICON_ERROR)
 
@@ -376,11 +554,12 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         self._updater = None
         if getattr(globalVars.appArgs, "secure", False):
             return
-        _settings.update_interval()
-        _settings.use_gpu()
-        self._updater = GitHubReleaseUpdater("phononLocal", "Phonon", "OnjLouis", "phononNVDA")
-        _updater = self._updater
-        self._updater.start()
+        if _runtime.WINDOWS:
+            _settings.update_interval()
+            _settings.use_gpu()
+            self._updater = GitHubReleaseUpdater("phononLocal", "Phonon", "OnjLouis", "phononNVDA")
+            _updater = self._updater
+            self._updater.start()
         categories = gui.settingsDialogs.NVDASettingsDialog.categoryClasses
         if PhononSettingsPanel not in categories:
             categories.append(PhononSettingsPanel)
@@ -388,6 +567,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 
     def terminate(self):
         global _updater
+        _packJobs.cancel()
         if self._updater is not None:
             self._updater.stop()
         if _updater is self._updater:
