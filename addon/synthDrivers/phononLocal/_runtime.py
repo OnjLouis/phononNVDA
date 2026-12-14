@@ -17,6 +17,7 @@ MAX_INPUT = 4096
 UNIT_CPU = 0
 UNIT_VULKAN = 3
 LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x00000800
+PF_AVX2_INSTRUCTIONS_AVAILABLE = 40
 BASE_LANGUAGES = frozenset(("en", "fr", "de", "es", "pt"))
 MODEL_WARMUP = {
     "ar": "\u0646\u0639\u0645", "fi": "Hei", "hi": "\u0939\u093e\u0901", "it": "Ciao",
@@ -57,12 +58,20 @@ class Result(C.Structure):
                 ("ttfa_ms", C.c_double), ("total_ms", C.c_double)]
 
 
-def supported():
+def windows_incompatibility():
+    if not WINDOWS:
+        return None
     if C.sizeof(C.c_void_p) != 8:
-        return False
-    if LINUX:
-        return platform.machine() == "x86_64"
-    return WINDOWS and bool(C.windll.kernel32.IsProcessorFeaturePresent(40))
+        return "Phonon requires 64-bit NVDA; this process is 32-bit."
+    if not C.windll.kernel32.IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE):
+        return "Windows reports that AVX2 instructions are unavailable."
+    return None
+
+
+def supported():
+    if WINDOWS:
+        return windows_incompatibility() is None
+    return LINUX and C.sizeof(C.c_void_p) == 8 and platform.machine() == "x86_64"
 
 
 def available():

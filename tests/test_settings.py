@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Settings-panel regressions without live NVDA, native synthesis or wx."""
 import builtins
+import ctypes
 import importlib.util
 import sys
 import types
@@ -80,6 +81,24 @@ class SettingsTests(unittest.TestCase):
         spec.loader.exec_module(self.module)
         self.panel = self.module.PhononSettingsPanel()
         self.panel.makeSettings(object())
+
+    def test_startup_logs_missing_avx2_and_synth_is_hidden(self):
+        runtime = self.module._runtime
+        feature = Mock(return_value=False)
+        with (patch.object(runtime, "WINDOWS", True),
+              patch.object(runtime, "LINUX", False),
+              patch.object(ctypes, "sizeof", return_value=8),
+              patch.object(ctypes, "windll", types.SimpleNamespace(kernel32=types.SimpleNamespace(
+                  IsProcessorFeaturePresent=feature)), create=True),
+              patch.object(self.module.log, "error") as error,
+              patch.object(self.gui.settingsDialogs, "NVDASettingsDialog",
+                           types.SimpleNamespace(categoryClasses=[]), create=True),
+              patch.object(self.module, "_updater", None)):
+            self.module.GlobalPlugin()
+            self.assertFalse(fixture.driver_module.SynthDriver.check())
+            error.assert_called_once()
+            self.assertIn("AVX2", str(error.call_args.args))
+        self.gui.messageBox.assert_not_called()
 
     def test_missing_adapter_preference_is_preserved_and_switches_by_id(self):
         unavailable, present = "ab" * 16, "cd" * 16

@@ -5,6 +5,11 @@ for English, French, German, Spanish and Portuguese. The model and voices are
 included, with no first-use download required. Ten more languages are
 available as optional downloads and work offline once installed.</p>
 <h2>Changelog</h2>
+<h3>2.0.3 (Windows)</h3>
+<ul>
+<li>Installation explains if the current computer cannot run Phonon, without blocking setup of a portable NVDA copy for another computer.</li>
+<li>On unsupported computers, NVDA logs why Phonon is unavailable at startup and leaves it out of the synthesizer list.</li>
+</ul>
 <h3>2.0.2</h3>
 <ul>
 <li>Import and preview voices for downloaded languages. Removing a language pack pauses use of its imports without deleting them. Reinstall the pack or change the voice's language in Manage Imported Voices.</li>
@@ -103,6 +108,10 @@ available as optional downloads and work offline once installed.</p>
 <h2>Requirements and Setup</h2>
 <p>Requires 64-bit NVDA 2026.1 or later, Windows 10 or later and an AVX2-capable
 processor. Older processors and 32-bit NVDA cannot load this runtime.</p>
+<p>The Windows installer warns if the current computer cannot use Phonon,
+but allows installation so you can prepare a portable NVDA copy for another
+computer. On an incompatible computer, NVDA logs the reason at startup and
+does not list Phonon as a synthesizer.</p>
 <p>Install the add-on and restart NVDA. Open the synthesizer selection dialog with
 NVDA+Control+S and choose Phonon. The original five languages are included.</p>
 <p>Alternative: <a href="https://github.com/OnjLouis/ollamaSpeech">Ollama Speech</a>.</p>

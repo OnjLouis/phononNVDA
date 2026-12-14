@@ -576,6 +576,9 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         if getattr(globalVars.appArgs, "secure", False):
             return
         if _runtime.WINDOWS:
+            reason = _runtime.windows_incompatibility()
+            if reason:
+                log.error("Phonon synthesizer unavailable: %s", reason)
             _settings.update_interval()
             _settings.use_gpu()
             self._updater = GitHubReleaseUpdater("phononLocal", "Phonon", "OnjLouis", "phononNVDA")

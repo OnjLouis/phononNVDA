@@ -7,6 +7,13 @@ available as optional downloads and work offline once installed.
 
 ## Changelog
 
+### 2.0.3 (Windows)
+
+- Installation explains if the current computer cannot run Phonon, without
+  blocking setup of a portable NVDA copy for another computer.
+- On unsupported computers, NVDA logs why Phonon is unavailable at startup
+  and leaves it out of the synthesizer list.
+
 ### 2.0.2
 
 - Import and preview voices for downloaded languages. Removing a language pack
@@ -108,6 +115,10 @@ available as optional downloads and work offline once installed.
 
 Requires 64-bit NVDA 2026.1 or later, Windows 10 or later and an AVX2-capable
 processor. Older processors and 32-bit NVDA cannot load this runtime.
+The Windows installer warns if the current computer cannot use Phonon,
+but allows installation so you can prepare a portable NVDA copy for another
+computer. On an incompatible computer, NVDA logs the reason at startup and
+does not list Phonon as a synthesizer.
 
 Install the add-on and restart NVDA. Open the synthesizer selection dialog with
 NVDA+Control+S and choose Phonon. The original five languages are included.
