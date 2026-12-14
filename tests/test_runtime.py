@@ -136,11 +136,11 @@ class BackendTests(unittest.TestCase):
         state.start()
         self.addCleanup(state.stop)
 
-    def open(self, dll, gpu=False, loader_error=None, adapter=""):
+    def open(self, dll, gpu=False, loader_error=None, adapter="", on_gpu_checked=None):
         with patch.object(runtime, 'supported', return_value=True), \
                 patch.object(runtime, '_library', return_value=dll), \
                 patch.object(runtime, '_vulkan_loader', side_effect=loader_error) as loader:
-            engine = runtime.Engine(use_gpu=gpu, gpu_adapter=adapter)
+            engine = runtime.Engine(use_gpu=gpu, gpu_adapter=adapter, on_gpu_checked=on_gpu_checked)
         self.addCleanup(engine.close)
         return engine, loader
 
@@ -172,11 +172,40 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(dll.freed, [1])
         self.assertEqual(engine.backend, 'CPU')
 
+    def test_gpu_check_finishes_before_cpu_model_load(self):
+        dll = InitializingDLL(handles=(0, 2))
+
+        def finish():
+            self.assertEqual(dll.units, [runtime.UNIT_VULKAN])
+            return True
+
+        engine, _ = self.open(dll, gpu=True, on_gpu_checked=finish)
+        self.assertEqual(engine.backend, 'CPU')
+
+    def test_retired_engine_frees_its_gpu_handle_without_loading_cpu(self):
+        dll = InitializingDLL()
+        with self.assertRaisesRegex(runtime.NativeError, 'startup was cancelled'):
+            self.open(dll, gpu=True, on_gpu_checked=lambda: False)
+        self.assertEqual(dll.units, [runtime.UNIT_VULKAN])
+        self.assertEqual(dll.freed, [1])
+
     def test_missing_vulkan_loader_does_not_prevent_cpu_speech(self):
         dll = InitializingDLL()
         engine, _ = self.open(dll, gpu=True, loader_error=OSError('fixture missing loader'))
         self.assertEqual(dll.units, [0])
         self.assertEqual(engine.backend, 'CPU')
+
+    def test_quarantined_startup_bypasses_vulkan_even_with_init_lock_held(self):
+        dll = InitializingDLL()
+        quarantine = threading.Event()
+        quarantine.set()
+        with (patch.object(runtime, "_GPU_STARTUP_QUARANTINED", quarantine),
+              patch.object(runtime, "_GPU_INIT_LOCK") as gpu_lock):
+            engine, loader = self.open(dll, gpu=True)
+            gpu_lock.__enter__.assert_not_called()
+        self.assertEqual(dll.units, [0])
+        self.assertEqual(engine.backend, "CPU")
+        loader.assert_not_called()
 
     def test_cpu_failure_retains_the_native_error(self):
         with patch.object(runtime, 'supported', return_value=True), \

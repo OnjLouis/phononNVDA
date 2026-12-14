@@ -39,6 +39,15 @@ _DLL_LOCK = threading.Lock()
 _VULKAN = None
 _GPU_INIT_LOCK = threading.Lock()
 _GPU_UNAVAILABLE = set()
+_GPU_STARTUP_QUARANTINED = threading.Event()
+
+
+def gpu_startup_allowed():
+    return not _GPU_STARTUP_QUARANTINED.is_set()
+
+
+def quarantine_gpu_startup():
+    _GPU_STARTUP_QUARANTINED.set()
 
 
 def _vulkan_loader():
@@ -142,7 +151,7 @@ def _library():
 
 
 def gpu_adapters():
-    if not WINDOWS or not supported():
+    if not WINDOWS or not supported() or not gpu_startup_allowed():
         return []
     _vulkan_loader()
     library = _library()
@@ -190,7 +199,7 @@ def validate_import(data, locale="en_US"):
 
 
 class Engine:
-    def __init__(self, model=MODEL, use_gpu=False, gpu_adapter="", locale="en"):
+    def __init__(self, model=MODEL, use_gpu=False, gpu_adapter="", locale="en", *, on_gpu_checked=None):
         self._owner = threading.get_ident()
         self._handle = None
         self._selected_import = None
@@ -202,10 +211,10 @@ class Engine:
             raise NativeError("Phonon requires a supported 64-bit processor.")
         try:
             self._dll = _library()
-            if use_gpu and WINDOWS:
+            if use_gpu and WINDOWS and gpu_startup_allowed():
                 with _GPU_INIT_LOCK:
                     gpu_key = (model, gpu_adapter)
-                    if gpu_key not in _GPU_UNAVAILABLE:
+                    if gpu_startup_allowed() and gpu_key not in _GPU_UNAVAILABLE:
                         try:
                             _vulkan_loader()
                             self._open(model, UNIT_VULKAN, gpu_adapter)
@@ -217,6 +226,8 @@ class Engine:
                             log.info('Phonon GPU unavailable (%s); using CPU: %s',
                                      self.gpu_name or ('selected adapter' if gpu_adapter else 'automatic'), error)
                             self.gpu_name = ""
+            if on_gpu_checked is not None and not on_gpu_checked():
+                raise NativeError('Phonon GPU startup was cancelled.')
             if not self._handle:
                 self._open(model, UNIT_CPU)
         except BaseException:

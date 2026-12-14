@@ -7,6 +7,12 @@ available as optional downloads and work offline once installed.
 
 ## Changelog
 
+### 2.0.4 (Windows)
+
+- If the graphics driver stalls during Phonon startup, speech falls back to
+  the CPU after five seconds. Your GPU preference is unchanged and Phonon
+  tries the GPU again the next time NVDA starts.
+
 ### 2.0.3 (Windows)
 
 - Installation explains if the current computer cannot run Phonon, without
@@ -193,10 +199,10 @@ driver. No CUDA toolkit is required. Performance depends on the device; disable
 it if CPU speech works better. After changing this option, switch to another
 synthesizer and back to Phonon, or restart NVDA.
 
-Phonon tests GPU synthesis before using it. If initialization fails, it quietly
-uses the CPU, without a popup or spoken warning. The reason is recorded once in
-the NVDA log, and GPU initialization is not retried until NVDA restarts. No
-graphics driver is downloaded or installed. CPU speech remains available without a GPU.
+Phonon tests GPU synthesis before using it. If initialization fails or stalls, it
+quietly uses the CPU and records the reason in the NVDA log. A startup timeout
+disables GPU attempts until NVDA restarts without changing your saved preference.
+No graphics driver is downloaded or installed. CPU speech remains available without a GPU.
 
 **Status** lists built-in and imported voice counts and reports the running engine, rather than just whether a
 GPU is present. It distinguishes GPU (Vulkan), CPU with GPU disabled, and CPU

@@ -188,7 +188,7 @@ class FakeEngine:
     closed = []
     models = []
 
-    def __init__(self, use_gpu=False, gpu_adapter="", model=None, locale="en"):
+    def __init__(self, use_gpu=False, gpu_adapter="", model=None, locale="en", *, on_gpu_checked=None):
         self.owner = threading.get_ident()
         self.models.append((model, locale))
         self.backend = 'GPU (Vulkan)' if use_gpu else 'CPU'
@@ -338,7 +338,7 @@ class DriverTests(unittest.TestCase):
 
     def test_backend_status_distinguishes_gpu_and_cpu_fallback(self):
         class CpuFallback(FakeEngine):
-            def __init__(self, use_gpu=False, gpu_adapter="", model=None, locale="en"):
+            def __init__(self, use_gpu=False, gpu_adapter="", model=None, locale="en", *, on_gpu_checked=None):
                 super().__init__(use_gpu=False, model=model, locale=locale)
         for engine, expected in ((FakeEngine, "gpu"), (CpuFallback, "cpu-fallback")):
             with self.subTest(expected=expected), patch.object(driver_module, "Engine", engine), \
@@ -354,6 +354,87 @@ class DriverTests(unittest.TestCase):
     def test_backend_status_reports_stop_without_native_calls(self):
         self.driver.terminate()
         self.assertEqual(self.driver.backendStatus, "stopped")
+
+    def test_stalled_gpu_startup_keeps_current_speech_on_cpu(self):
+        runtime = importlib.import_module("synthDrivers.phononLocal._runtime")
+        entered, release = threading.Event(), threading.Event()
+        attempts = []
+
+        class SlowGpu(FakeEngine):
+            def __init__(self, use_gpu=False, **kwargs):
+                attempts.append(use_gpu)
+                if use_gpu:
+                    entered.set()
+                    release.wait(3)
+                super().__init__(use_gpu=use_gpu, **kwargs)
+
+        with (patch.object(driver_module, "WINDOWS", True),
+              patch.object(driver_module, "GPU_STARTUP_TIMEOUT", 0.15),
+              patch.object(driver_module, "Engine", SlowGpu),
+              patch.object(runtime, "_GPU_STARTUP_QUARANTINED", threading.Event()),
+              patch.object(driver_module._settings, "use_gpu", return_value=True)):
+            driver = driver_module.SynthDriver()
+            original_worker = driver._worker
+            try:
+                self.assertTrue(entered.wait(1))
+                driver.speak(["cancelled", commands.IndexCommand(3)])
+                driver.cancel()
+                driver.speak(["after timeout", commands.IndexCommand(8)])
+                wait_for(lambda: len(driver._player.callbacks) == 2)
+                self.assertTrue(original_worker.is_alive())
+                self.assertEqual(driver.backendStatus, "cpu-fallback")
+                self.assertEqual(attempts, [True, False])
+                driver._player.drain()
+                self.assertEqual([row["index"] for row in notice.items], [8])
+                self.assertEqual([call[0] for call in FakeEngine.calls], ["after timeout"])
+                release.set()
+                original_worker.join(1)
+                self.assertFalse(original_worker.is_alive())
+                self.assertFalse(driver._player.closed)
+                self.assertEqual(driver.backendStatus, "cpu-fallback")
+                replacement = driver_module.SynthDriver()
+                try:
+                    wait_for(lambda: replacement.backendStatus != "starting")
+                    self.assertEqual(attempts, [True, False, False])
+                    self.assertEqual(replacement.backendStatus, "cpu-fallback")
+                finally:
+                    replacement.terminate()
+            finally:
+                release.set()
+                original_worker.join(1)
+                driver.terminate()
+
+    def test_termination_during_gpu_startup_does_not_start_a_cpu_worker(self):
+        runtime = importlib.import_module("synthDrivers.phononLocal._runtime")
+        entered, release = threading.Event(), threading.Event()
+        attempts = []
+
+        class SlowGpu(FakeEngine):
+            def __init__(self, use_gpu=False, **kwargs):
+                attempts.append(use_gpu)
+                if use_gpu:
+                    entered.set()
+                    release.wait(2)
+                super().__init__(use_gpu=use_gpu, **kwargs)
+
+        with (patch.object(driver_module, "WINDOWS", True),
+              patch.object(driver_module, "GPU_STARTUP_TIMEOUT", 0.25),
+              patch.object(driver_module, "Engine", SlowGpu),
+              patch.object(runtime, "_GPU_STARTUP_QUARANTINED", threading.Event()) as blocked,
+              patch.object(driver_module._settings, "use_gpu", return_value=True)):
+            driver = driver_module.SynthDriver()
+            worker = driver._worker
+            try:
+                self.assertTrue(entered.wait(1))
+                driver.terminate()
+                self.assertIs(worker, driver._worker)
+                self.assertFalse(blocked.is_set())
+            finally:
+                release.set()
+                worker.join(1)
+                driver.terminate()
+            self.assertEqual(attempts, [True])
+            self.assertTrue(driver._player.closed)
 
     def test_cancel_discards_old_audio_and_keeps_new_utterance(self):
         self.driver.speak(["block", commands.IndexCommand(1)])

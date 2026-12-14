@@ -17,8 +17,10 @@ from synthDriverHandler import SynthDriver as BaseSynth, VoiceInfo, synthDoneSpe
 from ._audio import PAUSE_LENGTHS, PauseAdjuster, Processor, boost_pcm, percent, prepare_volume_boost
 from ._runtime import BASE_LANGUAGES, Engine, MODEL, NativeError, SAMPLE_RATE, WINDOWS, available, import_locales, language, language_models
 from ._sequence import events
-from . import _imports, _settings
+from . import _imports, _runtime, _settings
 from ._voice_languages import GROUPS, MODEL_GROUPS, normalise
+
+GPU_STARTUP_TIMEOUT = 5.0
 
 
 # Temperature scales sampling variation; it does not select a speaking style.
@@ -84,6 +86,8 @@ class SynthDriver(BaseSynth):
         self._backendState = "starting"
         self._trim_leading_silence = config.conf["speech"].get("trimLeadingSilence", True)
         self._player = nvwave.WavePlayer(1, SAMPLE_RATE, 16, outputDevice=config.conf["audio"]["outputDevice"])
+        self._startupLock = threading.Lock()
+        self._gpuStartupTimer = None
         self._worker = threading.Thread(target=self._run, name="Phonon native speech", daemon=True)
         self._worker.start()
 
@@ -418,9 +422,41 @@ class SynthDriver(BaseSynth):
             import ui
             ui.message("Phonon is unavailable. Switched to eSpeak NG.")
 
+    def _cancel_gpu_startup_timer(self):
+        if self._gpuStartupTimer is not None:
+            self._gpuStartupTimer.cancel()
+            self._gpuStartupTimer = None
+
+    def _recover_gpu_startup(self, worker):
+        with self._startupLock:
+            if self._gpuStartupTimer is None or self._worker is not worker or self._stopping.is_set():
+                return
+            self._gpuStartupTimer = None
+            _runtime.quarantine_gpu_startup()
+            log.warning("Phonon Vulkan startup did not finish within %.1f seconds; using CPU until NVDA restarts.",
+                        GPU_STARTUP_TIMEOUT)
+            # Retire the stalled worker without touching its thread-owned native handle.
+            self._worker = threading.Thread(target=self._run, name="Phonon CPU speech", daemon=True)
+            self._worker.start()
+
     def _run(self):
+        worker = threading.current_thread()
+        use_gpu = self._useGpu and _runtime.gpu_startup_allowed()
+        owns_player = False
         engine = None
         current_model = None
+
+        def open_engine(model, locale, on_gpu_checked=None):
+            return Engine(model=model, locale=locale if model != MODEL else "en",
+                          use_gpu=use_gpu, gpu_adapter=self._gpuAdapter, on_gpu_checked=on_gpu_checked)
+
+        def finish_gpu_check():
+            # Stop timing before an ordinary Vulkan failure falls back to CPU loading.
+            with self._startupLock:
+                if self._worker is not worker:
+                    return False
+                self._cancel_gpu_startup_timer()
+                return not self._stopping.is_set()
 
         def engine_for(model, locale):
             nonlocal engine, current_model
@@ -428,12 +464,34 @@ class SynthDriver(BaseSynth):
                 if engine is not None:
                     engine.close()
                     engine = None
-                engine = self._open_model(model, locale if model != MODEL else "en")
+                started = time.monotonic()
+                engine = open_engine(model, locale)
                 current_model = model
+                self._report_engine_ready(engine, started)
             return engine
 
         try:
-            engine_for(MODEL, "en")
+            try:
+                started = time.monotonic()
+                with self._startupLock:
+                    if self._stopping.is_set():
+                        return
+                    if use_gpu:
+                        self._gpuStartupTimer = threading.Timer(GPU_STARTUP_TIMEOUT, self._recover_gpu_startup,
+                                                                args=(worker,))
+                        self._gpuStartupTimer.daemon = True
+                        self._gpuStartupTimer.start()
+                engine = open_engine(MODEL, "en", on_gpu_checked=finish_gpu_check if use_gpu else None)
+                current_model = MODEL
+            finally:
+                # Only the worker that wins startup can consume speech or close its player.
+                with self._startupLock:
+                    owns_player = self._worker is worker
+                    if owns_player:
+                        self._cancel_gpu_startup_timer()
+            if not owns_player or self._stopping.is_set():
+                return
+            self._report_engine_ready(engine, started)
             while True:
                 job = self._jobs.get()
                 try:
@@ -460,32 +518,36 @@ class SynthDriver(BaseSynth):
                 if self._jobs.empty():
                     self._player.idle()
         except Exception:
-            self._backendState = "failed"
-            log.error("Phonon native speech worker failed.", exc_info=True)
-            self._failure()
+            if owns_player and not self._stopping.is_set():
+                self._backendState = "failed"
+                log.error("Phonon native speech worker failed.", exc_info=True)
+                self._failure()
         finally:
-            if engine is not None:
-                engine.close()
-            self._player.close()
+            try:
+                if engine is not None:
+                    engine.close()
+            finally:
+                if owns_player:
+                    self._player.close()
 
-    def _open_model(self, path, locale):
-        start = time.monotonic()
-        engine = Engine(model=path, locale=locale, use_gpu=self._useGpu, gpu_adapter=self._gpuAdapter)
+    def _report_engine_ready(self, engine, start):
         self.backendGpuName = engine.gpu_name
         self._backendState = {"GPU (Vulkan)": "gpu", "CPU": "cpu-fallback" if self._useGpu else "cpu"}.get(engine.backend, "unknown")
         log.info("Phonon %s engine ready: %d voices; load %.3f s.", engine.backend,
                  len(self._voices), time.monotonic() - start)
         if self.backendGpuName:
             log.info("Phonon graphics adapter: %s", self.backendGpuName)
-        return engine
 
     def terminate(self):
-        if self._stopping.is_set():
-            return
-        self._stopping.set()
+        with self._startupLock:
+            if self._stopping.is_set():
+                return
+            self._stopping.set()
+            self._cancel_gpu_startup_timer()
+            worker = self._worker
         self.cancel()
         self._jobs.put(None)
-        self._worker.join(timeout=1)
-        if self._worker.is_alive():
+        worker.join(timeout=1)
+        if worker.is_alive():
             log.warning("Phonon is still completing its current native calculation; NVDA remains available.")
         super().terminate()
