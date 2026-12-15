@@ -18,6 +18,7 @@ except ImportError:
 
 
 ES_MULTILINE = 0x0004
+ES_PASSWORD = 0x0020
 MAX_TEXT_UNITS = 32768
 _HARD_BREAK = re.compile(r"\r\n|[\r\n\u0085\u2028\u2029]")
 
@@ -25,7 +26,13 @@ _HARD_BREAK = re.compile(r"\r\n|[\r\n\u0085\u2028\u2029]")
 def _reading_unit(info):
     synth = synthDriverHandler.getSynth()
     if getattr(synth, "name", None) == "phononLocal" and getattr(synth, "smoothSayAll", False):
-        return getattr(info, "unit_readingChunk", None)
+        unit = getattr(info, "unit_readingChunk", None)
+        if unit in (textInfos.UNIT_SENTENCE, textInfos.UNIT_PARAGRAPH):
+            try:
+                if controlTypes.State.PROTECTED not in info.obj.states:
+                    return unit
+            except (COMError, NotImplementedError, OSError, RuntimeError):
+                pass
     return None
 
 
@@ -128,9 +135,9 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
     def chooseNVDAObjectOverlayClasses(self, obj, clsList):
         if icu is None or not hasattr(icu, "calculateSentenceOffsets") or not hasattr(EditTextInfo, "_getReadingChunkOffsets"):
             return
+        # Reading states here can cache a Win32 edit's states before NVDA adds MULTILINE.
         if (Edit in clsList and obj.windowClassName.casefold() == "edit" and obj.windowStyle & ES_MULTILINE
-                and controlTypes.State.PROTECTED not in obj.states):
+                and not obj.windowStyle & ES_PASSWORD):
             clsList.insert(0, _EditOverlay)
-        elif (UIA in clsList and obj.role in (controlTypes.Role.EDITABLETEXT, controlTypes.Role.DOCUMENT)
-                and controlTypes.State.PROTECTED not in obj.states):
+        elif UIA in clsList and obj.role in (controlTypes.Role.EDITABLETEXT, controlTypes.Role.DOCUMENT):
             clsList.insert(0, _UIAOverlay)

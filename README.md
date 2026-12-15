@@ -7,6 +7,15 @@ available as optional downloads and work offline once installed.
 
 ## Changelog
 
+### 2.0.5 (Windows)
+
+- Read-only multiline fields no longer cause NVDA to announce their full
+  contents when opening or returning to a dialog, even with another synth
+  selected. Smooth Say All still works when enabled.
+- Improved Polish and Norwegian character reading, English letter names in
+  Input Help, and some letter shortcuts in other languages. Norwegian digits
+  are clearer when read individually; ordinary number reading is unchanged.
+
 ### 2.0.4 (Windows)
 
 - If the graphics driver stalls during Phonon startup, speech falls back to

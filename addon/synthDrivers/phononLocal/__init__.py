@@ -16,7 +16,7 @@ from synthDriverHandler import SynthDriver as BaseSynth, VoiceInfo, synthDoneSpe
 
 from ._audio import PAUSE_LENGTHS, PauseAdjuster, Processor, boost_pcm, percent, prepare_volume_boost
 from ._runtime import BASE_LANGUAGES, Engine, MODEL, NativeError, SAMPLE_RATE, WINDOWS, available, import_locales, language, language_models
-from ._sequence import events
+from ._sequence import character_prompt, events, input_help_context
 from . import _imports, _runtime, _settings
 from ._voice_languages import GROUPS, MODEL_GROUPS, normalise
 
@@ -286,7 +286,7 @@ class SynthDriver(BaseSynth):
         return not epoch.is_set() and not self._stopping.is_set()
 
     def speak(self, speechSequence):
-        prepared = events(speechSequence, self._pitch)
+        prepared = events(speechSequence, self._pitch, input_help=input_help_context() if WINDOWS else None)
         with self._control:
             with self._lock:
                 if self._stopping.is_set():
@@ -336,6 +336,8 @@ class SynthDriver(BaseSynth):
             return
         voice, rate, pitch, volume, boost, volume_boost, pause_length, voice_variation = settings
         previous_engine = None
+        previous_temperature = None
+        reading_temperature = VOICE_VARIATIONS[voice_variation][1]
         voice_locale = self._voice_language(voice)
         locale = voice_locale
         trim_leading_silence = self._trim_leading_silence
@@ -359,7 +361,7 @@ class SynthDriver(BaseSynth):
             elif kind == "break":
                 trim_leading_silence = False
                 self._feed(epoch, b"\0\0" * (SAMPLE_RATE * value // 1000))
-            elif kind == "text":
+            elif kind in ("text", "character", "key", "shortcut"):
                 target_model, target_voice, target_locale = primary_model, voice, locale
                 if locale not in BASE_LANGUAGES and voice_locale in BASE_LANGUAGES:
                     target_model = self._models.get(locale)
@@ -378,9 +380,18 @@ class SynthDriver(BaseSynth):
                     engine = engine_for(primary_model, voice_locale)
                 if not self._current(epoch):
                     return
-                if engine is not previous_engine:
-                    engine.set_temperature(VOICE_VARIATIONS[voice_variation][1])
+                text, prefix, key = value if kind == "shortcut" else (value, "", value)
+                prompt = None
+                if kind != "text":
+                    info = self._voices.get(target_voice)
+                    prompt = character_prompt(key, target_locale, input_help=kind in ("key", "shortcut"),
+                                              voice_locale=info.language if info else None)
+                # Keep named spellings predictable, without changing variation for prose.
+                temperature = VOICE_VARIATIONS["default"][1] if prompt is not None else reading_temperature
+                if engine is not previous_engine or temperature != previous_temperature:
+                    engine.set_temperature(temperature)
                     previous_engine = engine
+                    previous_temperature = temperature
                 processor = Processor(rate, pitch, volume, boost, trim_leading_silence)
                 trim_leading_silence = False
                 pauses = PauseAdjuster(pause_length, volume) if volume and pause_length != "default" else None
@@ -393,7 +404,7 @@ class SynthDriver(BaseSynth):
                         data = pauses.process(data)
                     return feed_audio(data)
 
-                engine.speak(value, target_voice, target_locale, epoch, consume)
+                engine.speak(prefix + prompt if prompt is not None else text, target_voice, target_locale, epoch, consume)
                 if self._current(epoch):
                     tail = processor.finish()
                     if pauses is not None:

@@ -23,6 +23,7 @@ class NativeEdit:
 
     def __init__(self, text):
         self.story = text
+        self.obj = NS(states=set())
 
     def _getStoryLength(self):
         return len(self.story.encode(self.encoding)) // 2
@@ -40,6 +41,7 @@ class NativeUIA:
     def __init__(self, text, start=0, end=0):
         self.story, self.start, self.end = text, start, end
         self._rangeObj = self
+        self.obj = NS(states=set())
 
     def copy(self):
         result = type(self)(self.story, self.start, self.end)
@@ -132,6 +134,15 @@ class ChunkTests(unittest.TestCase):
         info.unit_readingChunk = "line"
         self.assertEqual(info._getReadingChunkOffsets(0), (0, 11))
 
+    def test_protected_controls_use_native_chunks(self):
+        edit = self.mod._EditChunkInfo("Try Now Playing. A second sentence.")
+        edit.obj.states = {"protected"}
+        self.assertEqual(edit._getReadingChunkOffsets(0), (0, 11))
+        uia = self.mod._UIAChunkInfo("Try Now Playing. A second sentence.")
+        uia.obj.states = {"protected"}
+        self.assertEqual(uia.move("readingChunk", 1, endPoint="end"), 1)
+        self.assertEqual(uia.end, 11)
+
     def test_uia_moves_end_to_sentence_and_retains_start(self):
         text = "Try Now Playing. A second sentence.\nNext paragraph."
         info = self.mod._UIAChunkInfo(text, 4, 4)
@@ -182,8 +193,28 @@ class ChunkTests(unittest.TestCase):
             classes = [self.mod.UIA]
             select(obj, classes)
             self.assertEqual(classes, [self.mod._UIAOverlay, self.mod.UIA])
-            obj.states = {"protected"}
-            for base in (self.mod.Edit, self.mod.UIA):
+            obj.windowStyle |= 0x20  # ES_PASSWORD
+            classes = [self.mod.Edit]
+            select(obj, classes)
+            self.assertEqual(classes, [self.mod.Edit])
+
+    def test_overlay_selection_does_not_read_states_before_nvda_sets_the_final_class(self):
+        class UnfinishedObject:
+            windowClassName = "Edit"
+            windowStyle = 4
+            role = "edit"
+
+            @property
+            def states(self):
+                self.fail("Overlay selection must not read object states")
+
+        select = self.mod.GlobalPlugin().chooseNVDAObjectOverlayClasses
+        obj = UnfinishedObject()
+        obj.fail = self.fail
+        self.synth.name = "orpheusNative"
+        self.synth.smoothSayAll = False
+        for base, overlay in ((self.mod.Edit, self.mod._EditOverlay), (self.mod.UIA, self.mod._UIAOverlay)):
+            with self.subTest(provider=base.__name__):
                 classes = [base]
                 select(obj, classes)
-                self.assertEqual(classes, [base])
+                self.assertEqual(classes, [overlay, base])

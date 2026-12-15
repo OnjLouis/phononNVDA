@@ -73,16 +73,20 @@ def fixture_setting(id, label, **kw):
 
 config = types.SimpleNamespace(conf=Config(audio={"outputDevice": "fixture"}, speech={"phononLocal": {"pitch": 50}},
     phononLocalEngine={"useGpu": False}))
+input_manager = types.SimpleNamespace(isInputHelpActive=False)
 notice, done = Notice(), Notice()
 handler = types.SimpleNamespace(SynthDriver=Base, VoiceInfo=lambda id, name, language=None:
     types.SimpleNamespace(id=id, displayName=name, language=language),
     synthIndexReached=notice, synthDoneSpeaking=done, getSynth=lambda: None)
 commands = types.ModuleType("speech.commands")
-for name in ("IndexCommand", "PitchCommand", "CharacterModeCommand", "BreakCommand", "LangChangeCommand"):
+for name in ("IndexCommand", "PitchCommand", "CharacterModeCommand", "BreakCommand", "LangChangeCommand", "EndUtteranceCommand"):
     setattr(commands, name, type(name, (Command,), {}))
 sys.modules.update({"config": config, "globalVars": types.SimpleNamespace(appArgs=types.SimpleNamespace(secure=False)),
     "nvwave": types.SimpleNamespace(WavePlayer=Player), "synthDriverHandler": handler,
     "speech": types.ModuleType("speech"), "speech.commands": commands,
+    "inputCore": types.SimpleNamespace(manager=input_manager),
+    "keyLabels": types.SimpleNamespace(localizedKeyLabels={"shift": "shift", "control": "control"}),
+    "characterProcessing": types.SimpleNamespace(processSpeechSymbol=lambda locale, symbol: "plus"),
     "autoSettingsUtils": types.ModuleType("autoSettingsUtils"),
     "autoSettingsUtils.driverSetting": types.SimpleNamespace(
         DriverSetting=fixture_setting, BooleanDriverSetting=fixture_setting),
@@ -90,6 +94,7 @@ sys.modules.update({"config": config, "globalVars": types.SimpleNamespace(appArg
     "languageHandler": types.SimpleNamespace(getLanguageDescription=lambda code: code),
     "logHandler": types.SimpleNamespace(log=types.SimpleNamespace(**{name: lambda *a, **k: None for name in ("info", "error", "warning", "debug", "debugWarning")}))})
 driver_module = importlib.import_module("synthDrivers.phononLocal")
+sys.modules["speech"].getCurrentLanguage = lambda: "en_GB"
 
 
 class AudioRateTests(unittest.TestCase):
@@ -455,6 +460,106 @@ class DriverTests(unittest.TestCase):
         self.driver._player.drain()
         self.assertEqual([item[0] for item in FakeEngine.calls], ["1", "dot", "A B", "space"])
         self.assertEqual([item["index"] for item in notice.items], [1, 2])
+
+    def test_isolated_spelling_uses_the_final_routed_voice_language(self):
+        polish = Path(self.folder.name) / "models" / "pl"
+        (polish / "voices").mkdir(parents=True)
+        (polish / "voices" / "Karolina.safetensors").touch()
+        for name in ("config.json", "tokenizer.json", "model.q8.gguf"):
+            (polish / name).touch()
+        self.driver.refreshLanguagePacks()
+        self.driver.voice = "Freya"
+        self.driver.voiceVariation = "more"
+        self.driver.speak([commands.LangChangeCommand(lang="pl_PL"),
+            commands.CharacterModeCommand(True), "A\u0328", commands.EndUtteranceCommand(),
+            commands.PitchCommand(newValue=60), "\u0143", commands.IndexCommand(2),
+            commands.PitchCommand(), "i", commands.EndUtteranceCommand(), "\u0119",
+            commands.CharacterModeCommand(False), "i mam \u0105", commands.IndexCommand(3), "i", commands.IndexCommand(4)])
+        wait_for(lambda: len(self.driver._player.callbacks) == 4)
+        self.driver._player.drain()
+        self.assertEqual(FakeEngine.calls, [("'\u0105?", "Karolina", "pl"), ("e\u0144!!", "Karolina", "pl"),
+            ("i!", "Karolina", "pl"), ("e z ogonkiem!", "Karolina", "pl"), ("i mam \u0105", "Karolina", "pl"), ("i", "Karolina", "pl")])
+        self.assertEqual([item["index"] for item in notice.items], [2, 3, 4])
+        self.assertEqual(FakeEngine.temperatures, [0.3, 0.7])
+        self.assertEqual(self.driver.voice, "Freya")
+
+    def test_character_names_do_not_apply_to_a_language_that_failed_to_load(self):
+        polish = Path(self.folder.name) / "models" / "pl"
+        (polish / "voices").mkdir(parents=True)
+        (polish / "voices" / "Karolina.safetensors").touch()
+        for name in ("config.json", "tokenizer.json", "model.q8.gguf"):
+            (polish / name).touch()
+        self.driver.refreshLanguagePacks()
+        self.driver.voice = "Freya"
+
+        class MissingModel(FakeEngine):
+            def __init__(self, *args, model=None, **kwargs):
+                if model == polish:
+                    raise driver_module.NativeError("test model load failure")
+                super().__init__(*args, model=model, **kwargs)
+
+        with patch.object(driver_module, "Engine", MissingModel):
+            self.driver.speak([commands.LangChangeCommand(lang="pl_PL"), commands.CharacterModeCommand(True),
+                "\u0105", commands.CharacterModeCommand(False)])
+            wait_for(lambda: bool(self.driver._player.callbacks))
+        self.assertEqual(FakeEngine.calls, [("\u0105", "Freya", "en")])
+
+    def test_input_help_pronounces_key_names_without_rewriting_normal_text(self):
+        self.driver.voice = "Freya"
+        self.driver.speak(["shift plus t", commands.IndexCommand(1)])
+        with patch.object(input_manager, "isInputHelpActive", True):
+            self.driver.speak(["shift plus t", commands.IndexCommand(2), "control+shift+c", commands.IndexCommand(3),
+                               "c", commands.IndexCommand(4), "C plus T", commands.IndexCommand(5),
+                               "The shortcut is shift plus t", commands.IndexCommand(6)])
+        wait_for(lambda: len(self.driver._player.callbacks) == 8)
+        self.driver._player.drain()
+        self.assertEqual([call[0] for call in FakeEngine.calls], ["shift plus t", "shift plus tee!",
+            "control plus shift plus see!", "see!", "C plus T", "The shortcut is shift plus t"])
+        self.assertEqual([row["index"] for row in notice.items], [1, 2, 3, 4, 5, 6])
+
+    def test_input_help_uses_localized_modifier_labels_and_voice_letter_names(self):
+        self.driver.locale = "de_DE"
+        self.driver.voice = "Nele"
+        with (patch.object(input_manager, "isInputHelpActive", True),
+              patch.dict(sys.modules["keyLabels"].localizedKeyLabels, {"shift": "Umschalt"}),
+              patch.object(sys.modules["characterProcessing"], "processSpeechSymbol", return_value="plus Zeichen")):
+            self.driver.speak(["Umschalt plus Zeichen C", commands.IndexCommand(1), "umschalt+t", commands.IndexCommand(2),
+                               "umschalt+r", commands.IndexCommand(3)])
+        wait_for(lambda: len(self.driver._player.callbacks) == 4)
+        self.assertEqual(FakeEngine.calls, [("Umschalt plus Zeichen zeh!", "Nele", "de"),
+                                           ("umschalt plus Zeichen tee!", "Nele", "de"),
+                                           ("umschalt+r", "Nele", "de")])
+
+    def test_english_input_help_keeps_a_distinct_from_i_and_uses_soft_g(self):
+        self.driver.voice = "Freya"
+        with patch.object(input_manager, "isInputHelpActive", True):
+            self.driver.speak(["A", commands.IndexCommand(1), "shift+G", commands.IndexCommand(2),
+                               "i", commands.IndexCommand(3)])
+        wait_for(lambda: len(self.driver._player.callbacks) == 4)
+        self.assertEqual([call[0] for call in FakeEngine.calls], ["A!", "shift plus jee!", "eye!"])
+
+    def test_norwegian_spelling_and_shortcuts_use_only_tested_replacements(self):
+        norwegian = Path(self.folder.name) / "models" / "no"
+        (norwegian / "voices").mkdir(parents=True)
+        (norwegian / "voices" / "Hanne.safetensors").touch()
+        for name in ("config.json", "tokenizer.json", "model.q8.gguf"):
+            (norwegian / name).touch()
+        self.driver.refreshLanguagePacks()
+        self.driver.voice = "Hanne"
+        self.driver.speak([commands.CharacterModeCommand(True), "Q", commands.EndUtteranceCommand(),
+                           "I", commands.EndUtteranceCommand(), "u", commands.CharacterModeCommand(False),
+                           commands.IndexCommand(1), "u er en bokstav", commands.IndexCommand(2), "6",
+                           commands.IndexCommand(3), commands.CharacterModeCommand(True), "6",
+                           commands.CharacterModeCommand(False), commands.IndexCommand(4)])
+        with patch.object(input_manager, "isInputHelpActive", True):
+            self.driver.speak(["shift plus x", commands.IndexCommand(5), "shift plus w", commands.IndexCommand(6),
+                               "shift plus 4", commands.IndexCommand(7)])
+        wait_for(lambda: len(self.driver._player.callbacks) == 9)
+        self.assertEqual(FakeEngine.calls, [("ku!", "Hanne", "no"), ("i!!", "Hanne", "no"),
+                                           ("u!", "Hanne", "no"), ("u er en bokstav", "Hanne", "no"),
+                                           ("6", "Hanne", "no"), ("seks!!", "Hanne", "no"),
+                                           ("shift plus eks!", "Hanne", "no"), ("shift plus w", "Hanne", "no"),
+                                           ("shift plus fire!", "Hanne", "no")])
 
     def test_language_filter_has_no_model_selector(self):
         self.driver.locale = "de_DE"
