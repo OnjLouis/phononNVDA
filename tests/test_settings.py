@@ -6,7 +6,7 @@ import importlib.util
 import sys
 import types
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import test_driver as fixture
 
@@ -118,9 +118,9 @@ class SettingsTests(unittest.TestCase):
     def test_gpu_updates_and_help_have_unique_mnemonics(self):
         labels = [control.label for control in self.panel.children]
         self.assertEqual(labels, ["Use &GPU acceleration when available", "Graphics &adapter:", "&Status:",
-            "Fallback la&nguage:", "Fallback &voice:", "Manage &languages...", "&Manage imported voices...",
+            "Fallback la&nguage:", "Fallback &voice:", "Voices for &tagged languages...", "Manage &languages...", "&Manage imported voices...",
             "Check for &updates:", "&Check for updates now", "&Help"])
-        self.assertEqual([label.split("&", 1)[1][0].lower() for label in labels], ["g", "a", "s", "n", "v", "l", "m", "u", "c", "h"])
+        self.assertEqual([label.split("&", 1)[1][0].lower() for label in labels], ["g", "a", "s", "n", "v", "t", "l", "m", "u", "c", "h"])
         self.assertFalse(self.panel.gpu.GetValue())
         self.assertEqual(self.panel.interval.name, "Check for updates")
         self.assertEqual(self.panel.interval.choices, ["Never", "Hourly", "Daily"])
@@ -143,9 +143,28 @@ class SettingsTests(unittest.TestCase):
               patch.object(self.module._language_packs, "catalogue", return_value={})):
             panel = self.module.PhononSettingsPanel()
             panel.makeSettings(object())
-        self.assertEqual(panel.children[5:8], [panel.languages, panel.imports, panel.interval])
+        self.assertEqual(panel.children[5:9], [panel.tagged, panel.languages, panel.imports, panel.interval])
         self.assertEqual(panel.languages.label, "Manage &languages...")
         self.assertEqual(panel.languages.bindings["button"], panel.onManageLanguages)
+
+    def test_tagged_button_opens_without_fallback_and_applies_only_on_ok(self):
+        catalogue = {"Coralie": fixture.handler.VoiceInfo("Coralie", "Coralie", "fr_FR")}
+        draft = {"fr": "Coralie"}
+        dialog = MagicMock()
+        dialog.__enter__.return_value = dialog
+        dialog.ShowModal.side_effect = [0, 1]
+        self.assertEqual(self.panel._selectedFallbackVoice(), "")
+        with (patch.object(self.module.wx, "Dialog", return_value=dialog, create=True) as open_dialog,
+              patch.object(self.module.wx, "ID_OK", 1, create=True),
+              patch.object(self.module, "voice_catalogue", return_value=catalogue),
+              patch.object(self.module, "_taggedVoiceControls", return_value=(None, None, [], draft)) as controls):
+            self.panel.tagged.bindings["button"](None)
+            open_dialog.assert_called_once_with(self.panel, title="Voices for tagged languages")
+            controls.assert_called_once_with(dialog, catalogue, {})
+            self.assertEqual(self.panel._taggedVoices, {})
+            self.panel.tagged.bindings["button"](None)
+        self.assertEqual(self.panel._taggedVoices, draft)
+        self.assertFalse(self.panel.fallbackLanguage.enabled)
 
     def test_manage_dialog_receives_complete_catalogue_including_installed_packs(self):
         packages = self.module._language_packs
@@ -177,7 +196,7 @@ class SettingsTests(unittest.TestCase):
             panel._onFallbackLanguage(None)
             self.assertEqual(panel.fallbackVoice.choices, ["Freya", "Tilly"])
             panel.fallbackVoice.SetSelection(1)
-            active = types.SimpleNamespace(name="phononLocal", setFallbackVoice=Mock())
+            active = types.SimpleNamespace(name="phononLocal", setFallbackVoice=Mock(), setTaggedVoices=Mock())
             with patch.object(fixture.handler, "getSynth", return_value=active):
                 panel.onSave()
                 self.assertEqual(self.module._settings.fallback_voice(), "Tilly")

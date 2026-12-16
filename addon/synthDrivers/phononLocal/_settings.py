@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 import config
+import json
 import re
 
 INTERVALS = ("never", "hourly", "daily")
@@ -22,6 +23,7 @@ def _engine_preferences():
     config.conf.spec['phononLocalEngine'] = {
         'useGpu': 'boolean(default=True)', 'gpuAdapter': 'string(default="")',
         'fallbackVoice': 'string(default="")',
+        'taggedVoices': 'string(default="{}")',
     }
     return config.conf['phononLocalEngine']
 
@@ -58,3 +60,25 @@ def fallback_voice():
 
 def save_fallback_voice(voice):
     _engine_preferences()['fallbackVoice'] = voice
+
+
+def _voice_map(data):
+    if not isinstance(data, dict):
+        return {}
+    return {key: voice for key, voice in list(data.items())[:64]
+            if isinstance(key, str) and re.fullmatch(r'[a-z]{2,3}(?:_[a-z0-9]{2,8}){0,2}', key)
+            and isinstance(voice, str) and 0 < len(voice) <= 160 and '\0' not in voice}
+
+
+def tagged_voices():
+    raw = _engine_preferences().get('taggedVoices', '{}')
+    try:
+        if isinstance(raw, str) and len(raw) <= 16384:
+            return _voice_map(json.loads(raw))
+    except (ValueError, RecursionError):
+        pass
+    return {}
+
+
+def save_tagged_voices(voices):
+    _engine_preferences()['taggedVoices'] = json.dumps(_voice_map(voices), ensure_ascii=False, sort_keys=True)

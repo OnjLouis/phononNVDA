@@ -58,6 +58,60 @@ _SAMPLES = {
 }
 
 
+def _taggedVoiceControls(dialog, catalogue, mappings):
+    helper = gui.guiHelper.BoxSizerHelper(dialog, orientation=wx.VERTICAL)
+    groups = {}
+    for voice in catalogue.values():
+        locale = voice.language.replace('-', '_').lower()
+        base = locale.split('_')[0]
+        groups.setdefault(base, []).append(voice)
+        if locale != base:
+            groups.setdefault(locale, []).append(voice)
+    for key in mappings:
+        groups.setdefault(key, [])
+    labels = {key: languageHandler.getLanguageDescription(key) or key for key in groups}
+    locales = sorted(groups, key=lambda key: (labels[key].casefold(), key))
+    lang = helper.addLabeledControl(_("&Language:"), wx.Choice, choices=[labels[key] for key in locales])
+    voice = helper.addLabeledControl(_("&Voice:"), wx.Choice, choices=[])
+    lang.SetName(_("Language"))
+    voice.SetName(_("Voice"))
+    draft = dict(mappings)
+    ids = []
+
+    def populate(event=None):
+        key = locales[lang.GetSelection()]
+        ordered = sorted(groups[key], key=lambda item: (item.displayName.casefold(), item.id))
+        ids[:] = [None, *(item.id for item in ordered)]
+        names = [_("No mapping"), *(item.displayName for item in ordered)]
+        saved = draft.get(key)
+        if saved is not None and saved not in ids:
+            ids.append(saved)
+            names.append(_("Unavailable saved voice"))
+        voice.SetItems(names)
+        voice.SetSelection(ids.index(saved))
+
+    def select(event=None):
+        key = locales[lang.GetSelection()]
+        value = ids[voice.GetSelection()]
+        if value is None:
+            draft.pop(key, None)
+        else:
+            draft[key] = value
+
+    lang.Bind(wx.EVT_CHOICE, populate)
+    voice.Bind(wx.EVT_CHOICE, select)
+    helper.addItem(dialog.CreateButtonSizer(wx.OK | wx.CANCEL))
+    dialog.SetSizerAndFit(helper.sizer)
+    if locales:
+        lang.SetSelection(0)
+        populate()
+        lang.SetFocus()
+    else:
+        lang.Disable()
+        voice.Disable()
+    return lang, voice, locales, draft
+
+
 def _voiceDetails(parent, locales, name, data, existing=None):
     with wx.Dialog(parent, title=_("Change voice language") if existing else _("Import voice")) as form:
         helper = gui.guiHelper.BoxSizerHelper(form, orientation=wx.VERTICAL)
@@ -411,8 +465,11 @@ class PhononSettingsPanel(gui.settingsDialogs.SettingsPanel):
         self._fallbackLocales = []
         self._fallbackVoiceIds = []
         self._fallbackCatalogueKey = None
+        self._taggedVoices = _settings.tagged_voices()
         self._refreshFallbackChoices(_settings.fallback_voice())
         self.fallbackLanguage.Bind(wx.EVT_CHOICE, self._onFallbackLanguage)
+        self.tagged = helper.addItem(wx.Button(self, label=_("Voices for &tagged languages...")))
+        self.tagged.Bind(wx.EVT_BUTTON, self.onTaggedVoices)
         self.refreshBackend()
         self._backendTimer = wx.Timer(self)
         self.Bind(wx.EVT_TIMER, self.refreshBackend, self._backendTimer)
@@ -435,9 +492,11 @@ class PhononSettingsPanel(gui.settingsDialogs.SettingsPanel):
     def onSave(self):
         fallback = self._selectedFallbackVoice()
         _settings.save_fallback_voice(fallback)
+        _settings.save_tagged_voices(self._taggedVoices)
         synth = synthDriverHandler.getSynth()
         if getattr(synth, "name", "") == "phononLocal":
             synth.setFallbackVoice(fallback)
+            synth.setTaggedVoices(self._taggedVoices)
         if self.gpu is None:
             return
         _settings.save_use_gpu(self.gpu.GetValue())
@@ -448,6 +507,13 @@ class PhononSettingsPanel(gui.settingsDialogs.SettingsPanel):
         _settings.save_interval(value)
         if _updater is not None:
             _updater.setInterval(value)
+
+    def onTaggedVoices(self, event):
+        with wx.Dialog(self, title=_("Voices for tagged languages")) as dialog:
+            _language, _voice, _keys, draft = _taggedVoiceControls(dialog, voice_catalogue(), self._taggedVoices)
+            if dialog.ShowModal() == wx.ID_OK:
+                self._taggedVoices = draft
+                self._updateFallbackEnabled()
 
     def _selectedFallbackVoice(self):
         selected = self.fallbackVoice.GetSelection()
@@ -479,7 +545,11 @@ class PhononSettingsPanel(gui.settingsDialogs.SettingsPanel):
         self.fallbackVoice.SetItems([voice.displayName for voice in voices])
         if voices:
             self.fallbackVoice.SetSelection(self._fallbackVoiceIds.index(preferred) if preferred in self._fallbackVoiceIds else 0)
-        self.fallbackVoice.Enable(bool(voices))
+        self._updateFallbackEnabled()
+
+    def _updateFallbackEnabled(self):
+        self.fallbackLanguage.Enable(not self._taggedVoices)
+        self.fallbackVoice.Enable(not self._taggedVoices and bool(self._fallbackVoiceIds))
 
     def refreshBackend(self, event=None):
         states = {code: status for code, (status, percent) in _packJobs.snapshot()[1].items()}

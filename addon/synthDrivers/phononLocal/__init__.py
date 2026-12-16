@@ -17,6 +17,7 @@ from synthDriverHandler import SynthDriver as BaseSynth, VoiceInfo, synthDoneSpe
 from ._audio import PAUSE_LENGTHS, PauseAdjuster, Processor, boost_pcm, percent, prepare_volume_boost
 from ._runtime import BASE_LANGUAGES, Engine, MODEL, NativeError, SAMPLE_RATE, WINDOWS, available, import_locales, language, language_models
 from ._sequence import character_prompt, events, input_help_context, route_fallback
+from ._tagged import TaggedEngines, resolve_voice
 from . import _imports, _runtime, _settings
 from ._voice_languages import GROUPS, MODEL_GROUPS, normalise
 
@@ -91,6 +92,7 @@ class SynthDriver(BaseSynth):
             raise RuntimeError("Phonon has no installed catalogue voices.")
         self._voices = self._catalogue()
         self._fallbackVoice = _settings.fallback_voice()
+        self._taggedVoices = _settings.tagged_voices()
         self._voice = "Freya" if "Freya" in self._voices else next(iter(self._voices))
         self._locale = "all"
         self._rate, self._pitch, self._volume, self._rateBoost = 50, 50, 100, False
@@ -159,6 +161,13 @@ class SynthDriver(BaseSynth):
             self.cancel()
             self._jobs.put(_REFRESH_FALLBACK_MODELS)
 
+    def setTaggedVoices(self, voices):
+        with self._control:
+            if not self._stopping.is_set() and self._taggedVoices != voices:
+                self._taggedVoices = dict(voices)
+                self.cancel()
+                self._jobs.put(_REFRESH_FALLBACK_MODELS)
+
     def _bundledVoice(self):
         return "Freya" if "Freya" in self._stock_voices else next(iter(self._stock_voices))
 
@@ -176,6 +185,8 @@ class SynthDriver(BaseSynth):
         elif self._locale not in self._get_availableLocales():
             self._locale = "all"
         self._set_voice(fallback if fallback and self._voice not in voices else self._voice)
+        if self._taggedVoices:
+            self._jobs.put(_REFRESH_FALLBACK_MODELS)
         self.invalidateCache()
         self._refreshControls()
 
@@ -349,7 +360,8 @@ class SynthDriver(BaseSynth):
         if current:
             synthDoneSpeaking.notify(synth=self)
 
-    def _render(self, engine_for, primary_model, epoch, job, settings, prepared, fallback=None):
+    def _render(self, engine_for, primary_model, epoch, job, settings, prepared, fallback=None,
+                tagged=None, mappings=None):
         if not self._current(epoch):
             return
         voice, rate, pitch, volume, boost, volume_boost, pause_length, voice_variation, _ = settings
@@ -358,6 +370,8 @@ class SynthDriver(BaseSynth):
         reading_temperature = VOICE_VARIATIONS[voice_variation][1]
         voice_locale = self._voice_language(voice)
         locale = voice_locale
+        mapped = None
+        primary_tag = self._voices[voice].language if voice in self._voices else voice_locale
         trim_leading_silence = self._trim_leading_silence
         if fallback is not None:
             prepared = route_fallback(prepared, voice_locale, fallback[2], language)
@@ -375,7 +389,10 @@ class SynthDriver(BaseSynth):
             elif kind == "language":
                 requested = language(value or voice_locale)
                 # Keep an explicitly selected dedicated voice, even if the host labels plain text as English.
-                locale = requested if voice_locale in BASE_LANGUAGES else voice_locale
+                if tagged is not None:
+                    mapped = resolve_voice(value, primary_tag, self._voices, mappings)
+                else:
+                    locale = requested if voice_locale in BASE_LANGUAGES else voice_locale
             elif kind == "index":
                 self._feed(epoch, callback=lambda index=value: self._index(epoch, index))
             elif kind == "break":
@@ -383,10 +400,20 @@ class SynthDriver(BaseSynth):
                 self._feed(epoch, b"\0\0" * (SAMPLE_RATE * value // 1000))
             elif kind in ("text", "character", "key", "shortcut", "primary", "fallback"):
                 target_model, target_voice, target_locale = primary_model, voice, locale
+                alternate = None
                 if kind == "fallback":
                     target_model, target_voice, target_locale = fallback
                 elif kind == "primary":
                     target_locale = voice_locale
+                elif kind == "text" and mapped is not None:
+                    target_locale = language(mapped.language)
+                    model = MODEL if target_locale in BASE_LANGUAGES else self._models.get(target_locale)
+                    if model == primary_model:
+                        target_voice = mapped.id
+                    elif model is not None:
+                        alternate = (model, mapped.id, target_locale)
+                    else:
+                        target_locale = voice_locale
                 elif locale not in BASE_LANGUAGES and voice_locale in BASE_LANGUAGES:
                     target_model = self._models.get(locale)
                     candidate = next((item for item in self._stock_voices.values() if language(item.language) == locale), None)
@@ -394,17 +421,17 @@ class SynthDriver(BaseSynth):
                         target_voice = candidate.id
                     else:
                         target_model, target_locale = primary_model, voice_locale
-                try:
-                    engine = engine_for(target_model, target_locale, secondary=kind == "fallback")
-                except (OSError, NativeError):
-                    if target_model == primary_model:
-                        raise
-                    log.warning("Phonon could not open a tagged optional language; using the selected voice.")
-                    target_voice, target_locale = voice, voice_locale
-                    engine = engine_for(primary_model, voice_locale)
-                if engine is None:
-                    target_voice, target_locale = voice, voice_locale
-                    engine = engine_for(primary_model, voice_locale)
+                if alternate is None:
+                    try:
+                        engine = engine_for(target_model, target_locale, secondary=kind == "fallback")
+                    except (OSError, NativeError):
+                        if target_model == primary_model:
+                            raise
+                        log.warning("Phonon could not open a tagged optional language; using the selected voice.")
+                        engine = None
+                    if engine is None:
+                        target_voice, target_locale = voice, voice_locale
+                        engine = engine_for(primary_model, voice_locale)
                 if not self._current(epoch):
                     return
                 text, prefix, key = value if kind == "shortcut" else (value, "", value)
@@ -415,10 +442,6 @@ class SynthDriver(BaseSynth):
                                               voice_locale=info.language if info else None)
                 # Keep named spellings predictable, without changing variation for prose.
                 temperature = VOICE_VARIATIONS["default"][1] if prompt is not None else reading_temperature
-                if engine is not previous_engine or temperature != previous_temperature:
-                    engine.set_temperature(temperature)
-                    previous_engine = engine
-                    previous_temperature = temperature
                 processor = Processor(rate, pitch, volume, boost, trim_leading_silence)
                 trim_leading_silence = False
                 pauses = PauseAdjuster(pause_length, volume) if volume and pause_length != "default" else None
@@ -431,7 +454,17 @@ class SynthDriver(BaseSynth):
                         data = pauses.process(data)
                     return feed_audio(data)
 
-                engine.speak(prefix + prompt if prompt is not None else text, target_voice, target_locale, epoch, consume)
+                rendered = alternate is not None and tagged.speak(alternate, text, temperature, epoch, consume)
+                if not rendered and self._current(epoch):
+                    if alternate is not None:
+                        target_voice, target_locale = voice, voice_locale
+                        engine = engine_for(primary_model, voice_locale)
+                    if not self._current(epoch):
+                        return
+                    if engine is not previous_engine or temperature != previous_temperature:
+                        engine.set_temperature(temperature)
+                        previous_engine, previous_temperature = engine, temperature
+                    engine.speak(prefix + prompt if prompt is not None else text, target_voice, target_locale, epoch, consume)
                 if self._current(epoch):
                     tail = processor.finish()
                     if pauses is not None:
@@ -496,6 +529,7 @@ class SynthDriver(BaseSynth):
         cpu_secondaries = set()
         keep_two = False
         primary = MODEL
+        tagged = None
 
         def open_engine(model, locale, on_gpu_checked=None, *, secondary=False):
             return Engine(model=model, locale=locale if model != MODEL else "en",
@@ -574,9 +608,11 @@ class SynthDriver(BaseSynth):
                     if job is None:
                         return
                     if job is _REFRESH_FALLBACK_MODELS:
+                        if tagged is not None:
+                            tagged.clear()
                         locale = self._voice_language(self._voice)
                         primary = self._models.get(locale, MODEL)
-                        target = self._fallback_target(self._fallbackVoice, locale)
+                        target = None if self._taggedVoices else self._fallback_target(self._fallbackVoice, locale)
                         retained = {primary, target[0]} if target is not None else {primary}
                         for model in list(engines):
                             if model not in retained:
@@ -590,7 +626,14 @@ class SynthDriver(BaseSynth):
                         if requested_model == MODEL and (locale not in BASE_LANGUAGES or settings[0] not in self._voices):
                             settings = (self._bundledVoice(), *settings[1:])
                             locale = self._voice_language(settings[0])
-                        fallback = self._fallback_target(settings[-1], locale)
+                        mappings = self._taggedVoices
+                        if mappings and tagged is None:
+                            tagged = TaggedEngines(lambda model, code: open_engine(model, code, secondary=True))
+                        elif tagged is not None and mappings and requested_model != primary:
+                            tagged.clear()
+                        # A cancelled native open may still be freeing the old cache.
+                        legacy_ready = not mappings and (tagged is None or tagged.drained)
+                        fallback = self._fallback_target(settings[-1], locale) if legacy_ready else None
                         primary = requested_model
                         keep_two = fallback is not None
                         if not keep_two:
@@ -609,7 +652,8 @@ class SynthDriver(BaseSynth):
                             keep_two = False
                             engine_for(MODEL, "en")
                             settings = (self._bundledVoice(), *settings[1:])
-                        self._render(engine_for, requested_model, epoch, index, settings, prepared, fallback)
+                        self._render(engine_for, requested_model, epoch, index, settings, prepared, fallback,
+                                     tagged if not legacy_ready else None, mappings)
                 finally:
                     self._jobs.task_done()
                 if self._jobs.empty():
@@ -621,6 +665,8 @@ class SynthDriver(BaseSynth):
                 self._failure()
         finally:
             try:
+                if tagged is not None:
+                    tagged.close()
                 for engine in reversed(engines.values()):
                     engine.close()
             finally:
