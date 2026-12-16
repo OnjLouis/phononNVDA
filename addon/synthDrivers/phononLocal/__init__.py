@@ -16,7 +16,7 @@ from synthDriverHandler import SynthDriver as BaseSynth, VoiceInfo, synthDoneSpe
 
 from ._audio import PAUSE_LENGTHS, PauseAdjuster, Processor, boost_pcm, percent, prepare_volume_boost
 from ._runtime import BASE_LANGUAGES, Engine, MODEL, NativeError, SAMPLE_RATE, WINDOWS, available, import_locales, language, language_models
-from ._sequence import character_prompt, events, input_help_context, route_fallback
+from ._sequence import character_prompt, events, expand_control_abbreviation, input_help_context, route_fallback
 from ._tagged import TaggedEngines, resolve_voice
 from . import _imports, _runtime, _settings
 from ._voice_languages import GROUPS, MODEL_GROUPS, normalise
@@ -440,6 +440,7 @@ class SynthDriver(BaseSynth):
                     info = self._voices.get(target_voice)
                     prompt = character_prompt(key, target_locale, input_help=kind in ("key", "shortcut"),
                                               voice_locale=info.language if info else None)
+                spoken = prefix + prompt if prompt is not None else text
                 # Keep named spellings predictable, without changing variation for prose.
                 temperature = VOICE_VARIATIONS["default"][1] if prompt is not None else reading_temperature
                 processor = Processor(rate, pitch, volume, boost, trim_leading_silence)
@@ -454,7 +455,8 @@ class SynthDriver(BaseSynth):
                         data = pauses.process(data)
                     return feed_audio(data)
 
-                rendered = alternate is not None and tagged.speak(alternate, text, temperature, epoch, consume)
+                rendered = alternate is not None and tagged.speak(
+                    alternate, expand_control_abbreviation(spoken, target_locale), temperature, epoch, consume)
                 if not rendered and self._current(epoch):
                     if alternate is not None:
                         target_voice, target_locale = voice, voice_locale
@@ -464,7 +466,8 @@ class SynthDriver(BaseSynth):
                     if engine is not previous_engine or temperature != previous_temperature:
                         engine.set_temperature(temperature)
                         previous_engine, previous_temperature = engine, temperature
-                    engine.speak(prefix + prompt if prompt is not None else text, target_voice, target_locale, epoch, consume)
+                    engine.speak(expand_control_abbreviation(spoken, target_locale),
+                                 target_voice, target_locale, epoch, consume)
                 if self._current(epoch):
                     tail = processor.finish()
                     if pauses is not None:

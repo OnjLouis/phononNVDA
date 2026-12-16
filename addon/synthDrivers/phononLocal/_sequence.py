@@ -4,12 +4,20 @@ import re
 import unicodedata
 
 from speech.commands import BreakCommand, CharacterModeCommand, EndUtteranceCommand, IndexCommand, PitchCommand, LangChangeCommand
+from ._key_names import key_name
 from ._runtime import MAX_INPUT
 
 
 # Bare letters and digits can sound like unfinished phrases to the model.
 # These prompts are for isolated spelling requests, not normal text.
 _LETTER_PROMPTS = {
+    # Some short written names still cause run-ons; use the tested prompt variants.
+    "ar": {"\u062f": "\u062f\u064e\u0627\u0644\u0652!", "\u0645": "\u0645\u0650\u064a\u0645\u0652!"},
+    "fi": {"b": "be!", "e": "e-kirjain!", "f": "\u00e4ff\u00e4!", "g": "gee?",
+           "i": "i-kirjain!", "j": "ji!", "o": "o-kirjain!", "u": "u-kirjain!", "y": "y-kirjain!"},
+    "hi": {vowel: vowel + "!" for vowel in "\u0905\u0906\u0907\u0908\u0909\u090a\u090b\u090f\u0910\u0913\u0914"},
+    "ja": {"r": "\u30a2\u30fc\u30eb\u3002"},
+    "sv": {"7": "sju?", "i": "bokstaven i!", "l": "ell?", "u": "u?"},
     "no": {
         "0": "null!", "1": "en!", "2": "to!", "3": "tre!", "4": "fire!", "5": "fem!", "6": "seks!!",
         "7": "sju!", "8": "\u00e5tte!", "9": "ni!",
@@ -27,10 +35,6 @@ _LETTER_PROMPTS = {
         "y": "igrek!", "z": "zet!", "\u017a": "ziet!", "\u017c": "\u017cet!",
     },
 }
-_ENGLISH_KEY_NAMES = dict(zip("abcdefghijklmnopqrstuvwxy", (
-    "A", "bee", "see", "dee", "ee", "eff", "jee", "aitch", "eye", "jay", "kay", "ell", "em", "en",
-    "oh", "pee", "cue", "ar", "ess", "tee", "you", "vee", "double you", "ex", "why",
-)))
 # The reported C/T shortcut cases were checked with each of these language models.
 _KEY_NAMES = {
     "ar": {"c": "\u0633\u064a", "t": "\u062a\u064a"},
@@ -48,6 +52,8 @@ _KEY_NAMES = {
     "sv": {"c": "se", "t": "te"},
 }
 _MODIFIERS = ("shift", "control", "ctrl", "alt", "windows", "win", "nvda")
+_CONTROL_NAME = "Control"
+_CONTROL_ABBREVIATION = re.compile(r"(?<!\S)([\[(]?)ctrl([\])]?[.,;:!?]?)(?!\S|\s*\+)", re.IGNORECASE)
 _LATIN_LANGUAGES = frozenset({"en", "fr", "de", "es", "pt", "fi", "it", "no", "nl", "pl", "sv"})
 _WEB_TOKEN = re.compile(r"(?:https?://|www\.)\S+|(?<!\S)[\w.+-]+@[\w.-]+\.[a-z]{2,}", re.IGNORECASE)
 
@@ -107,17 +113,19 @@ def _is_single_key(text):
 
 
 def character_prompt(character, locale, *, input_help=False, voice_locale=None):
-    character = character.lower()
+    if not _is_single_key(character):
+        return None
+    digit = unicodedata.decimal(character, None)
+    character = str(digit) if digit is not None else character.lower()
     if input_help:
-        if locale == "en":
-            if character == "z":
-                return "zee!" if (voice_locale or "").replace("-", "_").casefold() == "en_us" else "zed!"
-            name = _ENGLISH_KEY_NAMES.get(character)
-        else:
-            name = _KEY_NAMES.get(locale, {}).get(character)
+        name = _KEY_NAMES.get(locale, {}).get(character)
         if name is not None:
             return name + "!"
-    return _LETTER_PROMPTS.get(locale, {}).get(character)
+    prompt = _LETTER_PROMPTS.get(locale, {}).get(character)
+    if prompt is not None:
+        return prompt
+    name = key_name(character, locale, voice_locale)
+    return name + "!" if name is not None else None
 
 
 def input_help_context():
@@ -147,6 +155,12 @@ def chunks(text, limit=MAX_INPUT):
         yield text
 
 
+def expand_control_abbreviation(text, locale):
+    if locale != "en":
+        return text
+    return _CONTROL_ABBREVIATION.sub(rf"\g<1>{_CONTROL_NAME}\g<2>", text)
+
+
 def events(sequence, pitch, *, input_help=None):
     result, parts = [], []
     character_mode = False
@@ -163,7 +177,8 @@ def events(sequence, pitch, *, input_help=None):
                 if len(keys) > 1 and _is_single_key(keys[-1]) and all(
                     key.casefold() in labels for key in keys[:-1]
                 ):
-                    prefix = f" {plus} ".join((*keys[:-1], ""))
+                    modifiers = [_CONTROL_NAME if key.casefold() == "ctrl" else key for key in keys[:-1]]
+                    prefix = f" {plus} ".join((*modifiers, ""))
                     result.append(("shortcut", (text, prefix, keys[-1])))
                     parts.clear()
                     return

@@ -477,8 +477,46 @@ class DriverTests(unittest.TestCase):
             commands.CharacterModeCommand(False), "space", commands.IndexCommand(2)])
         wait_for(lambda: len(self.driver._player.callbacks) == 3)
         self.driver._player.drain()
-        self.assertEqual([item[0] for item in FakeEngine.calls], ["1", "dot", "A B", "space"])
+        self.assertEqual([item[0] for item in FakeEngine.calls], ["one!", "dot", "A B", "space"])
         self.assertEqual([item["index"] for item in notice.items], [1, 2])
+
+    def test_english_letters_and_digits_use_same_names_in_spelling_and_input_help(self):
+        from synthDrivers.phononLocal._sequence import character_prompt
+
+        for input_help in (False, True):
+            for key, expected in (("G", "jee!"), ("U", "you!"), ("4", "four!")):
+                self.assertEqual(character_prompt(key, "en", input_help=input_help), expected)
+            self.assertEqual(character_prompt("z", "en", voice_locale="en-US", input_help=input_help), "zee!")
+            self.assertEqual(character_prompt("z", "en", voice_locale="en_GB", input_help=input_help), "zed!")
+        self.driver.speak([commands.CharacterModeCommand(True), "G", commands.EndUtteranceCommand(),
+                           "U", commands.EndUtteranceCommand(), "4", commands.CharacterModeCommand(False),
+                           commands.IndexCommand(1), "G", commands.IndexCommand(2), "U", commands.IndexCommand(3),
+                           "4", commands.IndexCommand(4), "Gee, you have 42.", commands.IndexCommand(5)])
+        wait_for(lambda: len(self.driver._player.callbacks) == 6)
+        self.driver._player.drain()
+        self.assertEqual([row[0] for row in FakeEngine.calls],
+                         ["jee!", "you!", "four!", "G", "U", "4", "Gee, you have 42."])
+        self.assertEqual([row["index"] for row in notice.items], [1, 2, 3, 4, 5])
+
+    def test_letter_and_decimal_names_cover_all_model_languages(self):
+        from synthDrivers.phononLocal._sequence import character_prompt
+
+        locales = "en fr de es pt ar hi ko pl sv fi no it nl ja".split()
+        for locale in locales:
+            with self.subTest(locale=locale):
+                for key in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789":
+                    self.assertIsNotNone(character_prompt(key, locale), key)
+        self.assertEqual(character_prompt("F", "fi"), "\u00e4ff\u00e4!")
+        self.assertEqual(character_prompt("L", "sv"), "ell?")
+        self.assertEqual(character_prompt("\u0665", "ar"), character_prompt("5", "ar"))
+        self.assertEqual(character_prompt("\u096b", "hi"), character_prompt("5", "hi"))
+        self.assertEqual(character_prompt("\u0905", "hi"), "\u0905!")
+        self.assertIsNone(character_prompt("\u0915\u093e", "hi"))
+        self.assertEqual(character_prompt("\uff15", "ja"), character_prompt("5", "ja"))
+        self.assertEqual(character_prompt("\u0645", "ar"), "\u0645\u0650\u064a\u0645\u0652!")
+        self.assertIsNone(character_prompt("23", "en"))
+        self.assertIsNone(character_prompt(".", "ar"))
+        self.assertIsNone(character_prompt("G", "zz"))
 
     def test_isolated_spelling_uses_the_final_routed_voice_language(self):
         polish = Path(self.folder.name) / "models" / "pl"
@@ -558,18 +596,51 @@ class DriverTests(unittest.TestCase):
             "control plus shift plus see!", "see!", "C plus T", "The shortcut is shift plus t"])
         self.assertEqual([row["index"] for row in notice.items], [1, 2, 3, 4, 5, 6])
 
+    def test_input_help_expands_ctrl_in_letter_and_digit_shortcuts(self):
+        self.driver.voice = "Freya"
+        self.driver.speak(["ctrl+a", commands.IndexCommand(1)])
+        with patch.object(input_manager, "isInputHelpActive", True):
+            self.driver.speak(["ctrl+a", commands.IndexCommand(2), "CTRL + 7", commands.IndexCommand(3),
+                               "shift plus Ctrl plus 2", commands.IndexCommand(4), "control+g", commands.IndexCommand(5),
+                               "Ctrl+F12", commands.IndexCommand(6), "Type ctrl+a to select all", commands.IndexCommand(7),
+                               "Ctrl", commands.IndexCommand(8)])
+        wait_for(lambda: len(self.driver._player.callbacks) == 10)
+        self.driver._player.drain()
+        self.assertEqual([row[0] for row in FakeEngine.calls], [
+            "ctrl+a", "Control plus A!", "Control plus seven!", "shift plus Control plus two!",
+            "control plus jee!", "Ctrl+F12", "Type ctrl+a to select all", "Control"])
+        self.assertEqual([row["index"] for row in notice.items], list(range(1, 9)))
+
+    def test_standalone_ctrl_expands_only_in_english_prose(self):
+        self.driver.voice = "Freya"
+        self.driver.speak(["Hold CTRL (or tap Ctrl).", commands.IndexCommand(1),
+                           "ctrl+a Ctrl + A ctrl.exe ctrl_name disk/ctrl https://example.org/?q=ctrl",
+                           commands.IndexCommand(2), "Dr Smith on Lake Dr, near St John's.", commands.IndexCommand(3)])
+        wait_for(lambda: len(self.driver._player.callbacks) == 4)
+        self.driver._player.drain()
+        self.assertEqual([row[0] for row in FakeEngine.calls], [
+            "Hold Control (or tap Control).",
+            "ctrl+a Ctrl + A ctrl.exe ctrl_name disk/ctrl https://example.org/?q=ctrl",
+            "Dr Smith on Lake Dr, near St John's."])
+        self.driver.locale = "de_DE"
+        self.driver.voice = "Nele"
+        self.driver.speak(["Druecke Ctrl.", commands.IndexCommand(4)])
+        wait_for(lambda: len(self.driver._player.callbacks) == 2)
+        self.assertEqual(FakeEngine.calls[-1], ("Druecke Ctrl.", "Nele", "de"))
+
     def test_input_help_uses_localized_modifier_labels_and_voice_letter_names(self):
         self.driver.locale = "de_DE"
         self.driver.voice = "Nele"
         with (patch.object(input_manager, "isInputHelpActive", True),
-              patch.dict(sys.modules["keyLabels"].localizedKeyLabels, {"shift": "Umschalt"}),
+              patch.dict(sys.modules["keyLabels"].localizedKeyLabels, {"shift": "Umschalt", "control": "Strg"}),
               patch.object(sys.modules["characterProcessing"], "processSpeechSymbol", return_value="plus Zeichen")):
             self.driver.speak(["Umschalt plus Zeichen C", commands.IndexCommand(1), "umschalt+t", commands.IndexCommand(2),
-                               "umschalt+r", commands.IndexCommand(3)])
-        wait_for(lambda: len(self.driver._player.callbacks) == 4)
+                               "umschalt+r", commands.IndexCommand(3), "Strg+2", commands.IndexCommand(4)])
+        wait_for(lambda: len(self.driver._player.callbacks) == 5)
         self.assertEqual(FakeEngine.calls, [("Umschalt plus Zeichen zeh!", "Nele", "de"),
                                            ("umschalt plus Zeichen tee!", "Nele", "de"),
-                                           ("umschalt+r", "Nele", "de")])
+                                           ("umschalt plus Zeichen err!", "Nele", "de"),
+                                           ("Strg plus Zeichen zwei!", "Nele", "de")])
 
     def test_english_input_help_keeps_a_distinct_from_i_and_uses_soft_g(self):
         self.driver.voice = "Freya"
@@ -599,7 +670,7 @@ class DriverTests(unittest.TestCase):
         self.assertEqual(FakeEngine.calls, [("ku!", "Hanne", "no"), ("i!!", "Hanne", "no"),
                                            ("u!", "Hanne", "no"), ("u er en bokstav", "Hanne", "no"),
                                            ("6", "Hanne", "no"), ("seks!!", "Hanne", "no"),
-                                           ("shift plus eks!", "Hanne", "no"), ("shift plus w", "Hanne", "no"),
+                                           ("shift plus eks!", "Hanne", "no"), ("shift plus dobbelt ve!", "Hanne", "no"),
                                            ("shift plus fire!", "Hanne", "no")])
 
     def test_language_filter_has_no_model_selector(self):
