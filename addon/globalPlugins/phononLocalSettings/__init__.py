@@ -18,7 +18,7 @@ import nvwave
 import ui
 from logHandler import log
 
-from synthDrivers.phononLocal import GROUPS, MODEL_GROUPS, normalise, stock_voice_files, _imports, _language_packs, _runtime, _settings
+from synthDrivers.phononLocal import GROUPS, MODEL_GROUPS, normalise, stock_voice_files, voice_catalogue, _imports, _language_packs, _runtime, _settings
 from synthDrivers.phononLocal._audio import Processor
 if _runtime.WINDOWS:
     from ._updater import GitHubReleaseUpdater
@@ -404,6 +404,15 @@ class PhononSettingsPanel(gui.settingsDialogs.SettingsPanel):
         self.countStock()
         self._packStates = {}
         self.countImported()
+        self.fallbackLanguage = helper.addLabeledControl(_("Fallback la&nguage:"), wx.Choice, choices=[])
+        self.fallbackVoice = helper.addLabeledControl(_("Fallback &voice:"), wx.Choice, choices=[])
+        self.fallbackLanguage.SetName(_("Fallback language"))
+        self.fallbackVoice.SetName(_("Fallback voice"))
+        self._fallbackLocales = []
+        self._fallbackVoiceIds = []
+        self._fallbackCatalogueKey = None
+        self._refreshFallbackChoices(_settings.fallback_voice())
+        self.fallbackLanguage.Bind(wx.EVT_CHOICE, self._onFallbackLanguage)
         self.refreshBackend()
         self._backendTimer = wx.Timer(self)
         self.Bind(wx.EVT_TIMER, self.refreshBackend, self._backendTimer)
@@ -424,6 +433,11 @@ class PhononSettingsPanel(gui.settingsDialogs.SettingsPanel):
         self.help.Bind(wx.EVT_BUTTON, self.onHelp)
 
     def onSave(self):
+        fallback = self._selectedFallbackVoice()
+        _settings.save_fallback_voice(fallback)
+        synth = synthDriverHandler.getSynth()
+        if getattr(synth, "name", "") == "phononLocal":
+            synth.setFallbackVoice(fallback)
         if self.gpu is None:
             return
         _settings.save_use_gpu(self.gpu.GetValue())
@@ -435,11 +449,44 @@ class PhononSettingsPanel(gui.settingsDialogs.SettingsPanel):
         if _updater is not None:
             _updater.setInterval(value)
 
+    def _selectedFallbackVoice(self):
+        selected = self.fallbackVoice.GetSelection()
+        return self._fallbackVoiceIds[selected] if 0 <= selected < len(self._fallbackVoiceIds) else ""
+
+    def _refreshFallbackChoices(self, preferred=None):
+        catalogue = voice_catalogue()
+        key = tuple((voice.id, voice.language, voice.displayName) for voice in catalogue.values())
+        if key == self._fallbackCatalogueKey:
+            return
+        self._fallbackCatalogueKey = key
+        if preferred is None:
+            preferred = self._selectedFallbackVoice()
+        self._fallbackCatalogue = catalogue
+        labels = {voice.language: languageHandler.getLanguageDescription(voice.language) or voice.language
+                  for voice in catalogue.values()}
+        locales = sorted(labels, key=lambda locale: labels[locale].casefold())
+        self._fallbackLocales = ["", *locales]
+        self.fallbackLanguage.SetItems([_("None"), *(labels[locale] for locale in locales)])
+        voice = catalogue.get(preferred)
+        self.fallbackLanguage.SetSelection(self._fallbackLocales.index(voice.language) if voice else 0)
+        self._onFallbackLanguage(None, preferred)
+
+    def _onFallbackLanguage(self, event, preferred=""):
+        locale = self._fallbackLocales[self.fallbackLanguage.GetSelection()]
+        voices = sorted((voice for voice in self._fallbackCatalogue.values() if voice.language == locale),
+                        key=lambda voice: voice.displayName.casefold())
+        self._fallbackVoiceIds = [voice.id for voice in voices]
+        self.fallbackVoice.SetItems([voice.displayName for voice in voices])
+        if voices:
+            self.fallbackVoice.SetSelection(self._fallbackVoiceIds.index(preferred) if preferred in self._fallbackVoiceIds else 0)
+        self.fallbackVoice.Enable(bool(voices))
+
     def refreshBackend(self, event=None):
         states = {code: status for code, (status, percent) in _packJobs.snapshot()[1].items()}
         if states != self._packStates:
             self._packStates = states
             self.countStock()
+            self._refreshFallbackChoices()
         synth = synthDriverHandler.getSynth()
         if synth is None or getattr(synth, "name", "") != "phononLocal":
             text = _("Phonon is not running; backend has not been tested.")
@@ -497,11 +544,13 @@ class PhononSettingsPanel(gui.settingsDialogs.SettingsPanel):
     def onManage(self, event):
         _manageVoices(self)
         self.countImported()
+        self._refreshFallbackChoices()
         self.refreshBackend()
 
     def onPanelActivated(self):
         super().onPanelActivated()
         self.countImported()
+        self._refreshFallbackChoices()
         self.refreshBackend()
         self._backendTimer.Start(1000)
         self.onGraphicsAcceleration(None)

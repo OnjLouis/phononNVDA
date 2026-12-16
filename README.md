@@ -1,11 +1,20 @@
 # Phonon for NVDA
 
-Offline speech using Gradium's multilingual Phonon engine. Includes 102 voices
+Offline speech using Gradium's multilingual Phonon engine. Includes 107 voices
 for English, French, German, Spanish and Portuguese. The model and voices are
 included, with no first-use download required. Ten more languages are
 available as optional downloads and work offline once installed.
 
 ## Changelog
+
+### 2.0.6 (Windows)
+
+- Optional fallback voice for mixed-language reading. Arabic and Latin text
+  can switch by script; other language pairs use document language tags.
+- Five new built-in English voices: Reuben and Tilly (UK), and Sterling,
+  Marlowe and Brooklyn (US). No model download is needed.
+- Polish voices read individual digits by name in spelling and Input Help.
+  Ordinary number reading is unchanged. Thanks to Hubert Meyer for testing all six voices.
 
 ### 2.0.5 (Windows)
 
@@ -161,6 +170,15 @@ and remain available offline after an add-on update.
 ## Speech Controls
 
 Choose Language filter and Voice in Speech settings or the synth settings ring.
+
+In the Phonon settings panel, choose **Fallback language** and then a
+**Fallback voice** for mixed-language reading. **None** turns it off.
+Arabic and Latin text can switch based on script even without language tags.
+For other pairs, turn on **Automatic Language Switching** in NVDA's Speech
+settings and read a document or web page that marks the language changes.
+Phonon does not guess between languages that share a script. A second model
+can take longer on first use; Phonon then keeps both models in memory.
+
 English Character Voices groups the catalogue's character voices separately
 from British and American English. The filter limits the voice list; it does not
 translate text. For an extra language, select one of that language's voices

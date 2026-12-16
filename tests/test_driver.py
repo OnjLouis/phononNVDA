@@ -279,6 +279,25 @@ class DriverTests(unittest.TestCase):
         self.driver = driver_module.SynthDriver()
         self.addCleanup(self.driver.terminate)
 
+    def test_new_english_factory_voices_keep_existing_regional_filters(self):
+        uk = ("Reuben", "Tilly")
+        us = ("Sterling", "Marlowe", "Brooklyn")
+        for name in (*uk, *us):
+            (Path(self.folder.name) / "voices" / (name + ".safetensors")).touch()
+        with patch.object(driver_module, "language_models", return_value={}):
+            fresh = driver_module.SynthDriver()
+        try:
+            for locale, included, excluded, existing in (
+                ("en_GB", uk, us, "Freya"), ("en_US", us, uk, "Zoey"),
+            ):
+                fresh.locale = locale
+                self.assertIn(existing, fresh.availableVoices)
+                for name in included:
+                    self.assertEqual(fresh.availableVoices[name].language, locale)
+                self.assertTrue(set(excluded).isdisjoint(fresh.availableVoices))
+        finally:
+            fresh.terminate()
+
     def test_notification_waits_for_playback(self):
         self.driver.speak(["hello", commands.IndexCommand(2)])
         wait_for(lambda: len(self.driver._player.callbacks) == 2)
@@ -504,6 +523,28 @@ class DriverTests(unittest.TestCase):
             wait_for(lambda: bool(self.driver._player.callbacks))
         self.assertEqual(FakeEngine.calls, [("\u0105", "Freya", "en")])
 
+    def test_polish_digits_use_names_only_for_isolated_keys(self):
+        polish = Path(self.folder.name) / "models" / "pl"
+        (polish / "voices").mkdir(parents=True)
+        (polish / "voices" / "Karolina.safetensors").touch()
+        for name in ("config.json", "tokenizer.json", "model.q8.gguf"):
+            (polish / name).touch()
+        self.driver.refreshLanguagePacks()
+        self.driver.voice = "Freya"
+        sequence = [commands.LangChangeCommand(lang="pl_PL"), commands.CharacterModeCommand(True)]
+        for digit in "0123456789":
+            sequence.extend((digit, commands.EndUtteranceCommand()))
+        sequence.extend((commands.CharacterModeCommand(False), "1.", commands.IndexCommand(1),
+                         "Ch-101", commands.IndexCommand(2)))
+        self.driver.speak(sequence)
+        wait_for(lambda: len(self.driver._player.callbacks) == 3)
+        self.driver._player.drain()
+        self.assertEqual(FakeEngine.calls, [
+            (text, "Karolina", "pl") for text in (
+                "zero!", "jeden!", "dwa!", "trzy!", "cztery!", "pi\u0119\u0107!", "sze\u015b\u0107!",
+                "siedem!", "osiem!", "dziewi\u0119\u0107!", "1.", "Ch-101")])
+        self.assertEqual([row["index"] for row in notice.items], [1, 2])
+
     def test_input_help_pronounces_key_names_without_rewriting_normal_text(self):
         self.driver.voice = "Freya"
         self.driver.speak(["shift plus t", commands.IndexCommand(1)])
@@ -706,6 +747,60 @@ class DriverTests(unittest.TestCase):
         self.assertEqual(FakeEngine.calls, [("Hello", "Freya", "en"), ("Goedemorgen", "Ingrid", "nl"),
                            ("No Swedish pack", "Freya", "en"), ("Back", "Freya", "en")])
         self.assertEqual(self.driver.voice, "Freya")
+
+    def _arabic_pack(self):
+        model = Path(self.folder.name) / "models" / "ar"
+        (model / "voices").mkdir(parents=True)
+        (model / "voices" / "Asma.safetensors").touch()
+        for name in ("config.json", "tokenizer.json", "model.q8.gguf"):
+            (model / name).touch()
+        self.driver.refreshLanguagePacks()
+        return model
+
+    def test_mixed_arabic_english_keeps_two_engines_and_indexes(self):
+        model = self._arabic_pack()
+        self.driver.voice = "Asma"
+        self.driver._fallbackVoice = "Freya"
+        arabic = "\u0645\u0631\u062d\u0628\u0627"
+        line = f"{arabic} Windows 11 {arabic} https://example.com/a1 {arabic}"
+        self.driver.speak([commands.LangChangeCommand(lang="en_GB"), line, commands.IndexCommand(4)])
+        wait_for(lambda: len(self.driver._player.callbacks) == 2)
+        self.driver._player.drain()
+        self.assertEqual([(voice, locale) for _, voice, locale in FakeEngine.calls],
+                         [("Asma", "ar"), ("Freya", "en"), ("Asma", "ar"), ("Freya", "en"), ("Asma", "ar")])
+        self.assertEqual("".join(text for text, _, _ in FakeEngine.calls), line)
+        self.assertEqual(FakeEngine.models, [(Path(self.folder.name), "en"), (model, "ar")])
+        self.assertEqual([row["index"] for row in notice.items], [4])
+        self.assertEqual(self.driver.voice, "Asma")
+
+    def test_unavailable_fallback_pack_does_not_replace_the_primary_voice(self):
+        self._arabic_pack()
+        self.driver.voice = "Asma"
+        self.driver._fallbackVoice = "removed-voice"
+        self.driver.speak(["Windows", commands.IndexCommand(7)])
+        wait_for(lambda: len(self.driver._player.callbacks) == 2)
+        self.assertEqual(FakeEngine.calls, [("Windows", "Asma", "ar")])
+
+    def test_failed_fallback_model_does_not_retry_on_each_word(self):
+        arabic_model = self._arabic_pack()
+        self.driver._fallbackVoice = "Asma"
+        arabic = "\u0645\u0631\u062d\u0628\u0627"
+        attempts = []
+
+        class UnavailableArabic(FakeEngine):
+            def __init__(self, *args, model=None, **kwargs):
+                if model == arabic_model:
+                    attempts.append(model)
+                    raise driver_module.NativeError("test Arabic model unavailable")
+                super().__init__(*args, model=model, **kwargs)
+
+        with patch.object(driver_module, "Engine", UnavailableArabic):
+            self.driver.speak([f"{arabic} Windows {arabic}", commands.IndexCommand(13)])
+            wait_for(lambda: len(self.driver._player.callbacks) == 2)
+        self.driver._player.drain()
+        self.assertEqual(attempts, [arabic_model])
+        self.assertEqual({voice for _, voice, _ in FakeEngine.calls}, {"Freya"})
+        self.assertEqual([item["index"] for item in notice.items], [13])
 
     def test_pack_removal_hides_an_import_without_deleting_it(self):
         from synthDrivers.phononLocal import _imports

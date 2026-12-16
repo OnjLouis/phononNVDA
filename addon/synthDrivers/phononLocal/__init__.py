@@ -16,11 +16,12 @@ from synthDriverHandler import SynthDriver as BaseSynth, VoiceInfo, synthDoneSpe
 
 from ._audio import PAUSE_LENGTHS, PauseAdjuster, Processor, boost_pcm, percent, prepare_volume_boost
 from ._runtime import BASE_LANGUAGES, Engine, MODEL, NativeError, SAMPLE_RATE, WINDOWS, available, import_locales, language, language_models
-from ._sequence import character_prompt, events, input_help_context
+from ._sequence import character_prompt, events, input_help_context, route_fallback
 from . import _imports, _runtime, _settings
 from ._voice_languages import GROUPS, MODEL_GROUPS, normalise
 
 GPU_STARTUP_TIMEOUT = 5.0
+_REFRESH_FALLBACK_MODELS = object()
 
 
 # Temperature scales sampling variation; it does not select a speaking style.
@@ -36,6 +37,29 @@ def stock_voice_files(models=None):
         models = language_models(MODEL)
     return {normalise(path.stem): path.stem for root in (MODEL, *models.values())
             for path in (root / "voices").glob("*.safetensors")}
+
+
+def _stock_catalogue(models):
+    files = stock_voice_files(models)
+    groups = {**GROUPS, **{key: names for key, names in MODEL_GROUPS.items() if language(key) in models}}
+    return OrderedDict((files[normalise(name)], VoiceInfo(files[normalise(name)], name, language=locale))
+                       for locale, names in groups.items() for name in names if normalise(name) in files)
+
+
+def voice_catalogue(models=None, stock=None):
+    """Return all installed voices, independent of the current synth-ring filter."""
+    if models is None:
+        models = language_models(MODEL)
+    voices = _stock_catalogue(models) if stock is None else stock.copy()
+    try:
+        imported = _imports.list_voices(_imports.profile_root())
+    except OSError:
+        log.warning("Phonon could not read its imported voice catalogue.")
+        return voices
+    available_locales = import_locales(models)
+    voices.update((voice.id, VoiceInfo(voice.id, voice.name, language=voice.locale))
+                  for voice in imported if voice.locale in available_locales)
+    return voices
 
 
 class SynthDriver(BaseSynth):
@@ -62,10 +86,11 @@ class SynthDriver(BaseSynth):
             raise RuntimeError("Phonon's bundled model or supported 64-bit CPU runtime is unavailable.")
         super().__init__()
         self._models = language_models(MODEL)
-        self._stock_voices = self._stockCatalogue(self._models)
+        self._stock_voices = _stock_catalogue(self._models)
         if not self._stock_voices:
             raise RuntimeError("Phonon has no installed catalogue voices.")
         self._voices = self._catalogue()
+        self._fallbackVoice = _settings.fallback_voice()
         self._voice = "Freya" if "Freya" in self._voices else next(iter(self._voices))
         self._locale = "all"
         self._rate, self._pitch, self._volume, self._rateBoost = 50, 50, 100, False
@@ -111,35 +136,28 @@ class SynthDriver(BaseSynth):
         return OrderedDict((name, info) for name, info in self._voices.items() if info.language == self._locale)
 
     def _catalogue(self):
-        voices = self._stock_voices.copy()
-        try:
-            imported = _imports.list_voices(_imports.profile_root())
-        except OSError:
-            log.warning("Phonon could not read its imported voice catalogue.")
-            return voices
-        available_locales = import_locales(self._models)
-        voices.update((voice.id, VoiceInfo(voice.id, voice.name, language=voice.locale))
-                      for voice in imported if voice.locale in available_locales)
-        return voices
-
-    @staticmethod
-    def _stockCatalogue(models):
-        files = stock_voice_files(models)
-        groups = {**GROUPS, **{key: names for key, names in MODEL_GROUPS.items() if language(key) in models}}
-        return OrderedDict((files[normalise(name)], VoiceInfo(files[normalise(name)], name, language=locale))
-                           for locale, names in groups.items() for name in names if normalise(name) in files)
+        return voice_catalogue(self._models, self._stock_voices)
 
     def refreshLanguagePacks(self):
         models = language_models(MODEL)
         if models == self._models:
             return
-        stock = self._stockCatalogue(models)
+        stock = _stock_catalogue(models)
         if not stock:
             return
         with self._control:
             self._models = models
             self._stock_voices = stock
             self.refreshImportedVoices(fallback=self._bundledVoice())
+            self._jobs.put(_REFRESH_FALLBACK_MODELS)
+
+    def setFallbackVoice(self, voice):
+        with self._control:
+            if self._stopping.is_set() or voice == self._fallbackVoice:
+                return
+            self._fallbackVoice = voice
+            self.cancel()
+            self._jobs.put(_REFRESH_FALLBACK_MODELS)
 
     def _bundledVoice(self):
         return "Freya" if "Freya" in self._stock_voices else next(iter(self._stock_voices))
@@ -293,7 +311,7 @@ class SynthDriver(BaseSynth):
                     return
                 self._latest_job += 1
                 settings = (self._voice, self._rate, self._pitch, self._volume, self._rateBoost,
-                            self._volumeBoost, self._pauseLength, self._voiceVariation)
+                            self._volumeBoost, self._pauseLength, self._voiceVariation, self._fallbackVoice)
                 self._jobs.put((self._epoch, self._latest_job, settings, prepared))
 
     def cancel(self):
@@ -331,16 +349,18 @@ class SynthDriver(BaseSynth):
         if current:
             synthDoneSpeaking.notify(synth=self)
 
-    def _render(self, engine_for, primary_model, epoch, job, settings, prepared):
+    def _render(self, engine_for, primary_model, epoch, job, settings, prepared, fallback=None):
         if not self._current(epoch):
             return
-        voice, rate, pitch, volume, boost, volume_boost, pause_length, voice_variation = settings
+        voice, rate, pitch, volume, boost, volume_boost, pause_length, voice_variation, _ = settings
         previous_engine = None
         previous_temperature = None
         reading_temperature = VOICE_VARIATIONS[voice_variation][1]
         voice_locale = self._voice_language(voice)
         locale = voice_locale
         trim_leading_silence = self._trim_leading_silence
+        if fallback is not None:
+            prepared = route_fallback(prepared, voice_locale, fallback[2], language)
 
         def feed_audio(data):
             if not data:
@@ -361,9 +381,13 @@ class SynthDriver(BaseSynth):
             elif kind == "break":
                 trim_leading_silence = False
                 self._feed(epoch, b"\0\0" * (SAMPLE_RATE * value // 1000))
-            elif kind in ("text", "character", "key", "shortcut"):
+            elif kind in ("text", "character", "key", "shortcut", "primary", "fallback"):
                 target_model, target_voice, target_locale = primary_model, voice, locale
-                if locale not in BASE_LANGUAGES and voice_locale in BASE_LANGUAGES:
+                if kind == "fallback":
+                    target_model, target_voice, target_locale = fallback
+                elif kind == "primary":
+                    target_locale = voice_locale
+                elif locale not in BASE_LANGUAGES and voice_locale in BASE_LANGUAGES:
                     target_model = self._models.get(locale)
                     candidate = next((item for item in self._stock_voices.values() if language(item.language) == locale), None)
                     if target_model is not None and candidate is not None:
@@ -371,18 +395,21 @@ class SynthDriver(BaseSynth):
                     else:
                         target_model, target_locale = primary_model, voice_locale
                 try:
-                    engine = engine_for(target_model, target_locale)
+                    engine = engine_for(target_model, target_locale, secondary=kind == "fallback")
                 except (OSError, NativeError):
                     if target_model == primary_model:
                         raise
                     log.warning("Phonon could not open a tagged optional language; using the selected voice.")
                     target_voice, target_locale = voice, voice_locale
                     engine = engine_for(primary_model, voice_locale)
+                if engine is None:
+                    target_voice, target_locale = voice, voice_locale
+                    engine = engine_for(primary_model, voice_locale)
                 if not self._current(epoch):
                     return
                 text, prefix, key = value if kind == "shortcut" else (value, "", value)
                 prompt = None
-                if kind != "text":
+                if kind in ("character", "key", "shortcut"):
                     info = self._voices.get(target_voice)
                     prompt = character_prompt(key, target_locale, input_help=kind in ("key", "shortcut"),
                                               voice_locale=info.language if info else None)
@@ -416,6 +443,16 @@ class SynthDriver(BaseSynth):
     def _voice_language(self, voice):
         info = self._voices.get(voice)
         return language(info.language if info else "en")
+
+    def _fallback_target(self, voice, primary_locale):
+        info = self._voices.get(voice)
+        if info is None:
+            return None
+        locale = language(info.language)
+        if locale == primary_locale:
+            return None
+        model = MODEL if locale in BASE_LANGUAGES else self._models.get(locale)
+        return (model, voice, locale) if model is not None else None
 
     def _failure(self):
         if self._fallbackPending.is_set():
@@ -454,12 +491,16 @@ class SynthDriver(BaseSynth):
         worker = threading.current_thread()
         use_gpu = self._useGpu and _runtime.gpu_startup_allowed()
         owns_player = False
-        engine = None
-        current_model = None
+        engines = OrderedDict()
+        failed_secondary = set()
+        cpu_secondaries = set()
+        keep_two = False
+        primary = MODEL
 
-        def open_engine(model, locale, on_gpu_checked=None):
+        def open_engine(model, locale, on_gpu_checked=None, *, secondary=False):
             return Engine(model=model, locale=locale if model != MODEL else "en",
-                          use_gpu=use_gpu, gpu_adapter=self._gpuAdapter, on_gpu_checked=on_gpu_checked)
+                          use_gpu=use_gpu and not secondary, gpu_adapter=self._gpuAdapter,
+                          on_gpu_checked=on_gpu_checked)
 
         def finish_gpu_check():
             # Stop timing before an ordinary Vulkan failure falls back to CPU loading.
@@ -469,15 +510,39 @@ class SynthDriver(BaseSynth):
                 self._cancel_gpu_startup_timer()
                 return not self._stopping.is_set()
 
-        def engine_for(model, locale):
-            nonlocal engine, current_model
-            if engine is None or current_model != model:
-                if engine is not None:
-                    engine.close()
-                    engine = None
-                started = time.monotonic()
-                engine = open_engine(model, locale)
-                current_model = model
+        def close_model(model):
+            engines.pop(model).close()
+            cpu_secondaries.discard(model)
+
+        def engine_for(model, locale, *, secondary=False):
+            if not secondary and model == primary and use_gpu and model in cpu_secondaries:
+                close_model(model)
+            if model in engines:
+                engines.move_to_end(model)
+                engine = engines[model]
+                if not secondary and model == primary:
+                    self._set_backend_status(engine)
+                return engine
+            if secondary and model in failed_secondary:
+                return None
+            limit = 2 if keep_two else 1
+            while len(engines) >= limit:
+                evict = next((key for key in engines if key != primary), next(iter(engines)))
+                close_model(evict)
+            started = time.monotonic()
+            try:
+                # A second model must not need another Vulkan startup on the speech worker.
+                engine = open_engine(model, locale, secondary=secondary)
+            except (OSError, NativeError):
+                if not secondary:
+                    raise
+                failed_secondary.add(model)
+                log.warning("Phonon could not load the fallback model; retaining the selected voice.")
+                return None
+            engines[model] = engine
+            if secondary and use_gpu:
+                cpu_secondaries.add(model)
+            if not secondary:
                 self._report_engine_ready(engine, started)
             return engine
 
@@ -493,7 +558,7 @@ class SynthDriver(BaseSynth):
                         self._gpuStartupTimer.daemon = True
                         self._gpuStartupTimer.start()
                 engine = open_engine(MODEL, "en", on_gpu_checked=finish_gpu_check if use_gpu else None)
-                current_model = MODEL
+                engines[MODEL] = engine
             finally:
                 # Only the worker that wins startup can consume speech or close its player.
                 with self._startupLock:
@@ -508,12 +573,30 @@ class SynthDriver(BaseSynth):
                 try:
                     if job is None:
                         return
+                    if job is _REFRESH_FALLBACK_MODELS:
+                        locale = self._voice_language(self._voice)
+                        primary = self._models.get(locale, MODEL)
+                        target = self._fallback_target(self._fallbackVoice, locale)
+                        retained = {primary, target[0]} if target is not None else {primary}
+                        for model in list(engines):
+                            if model not in retained:
+                                close_model(model)
+                        failed_secondary.clear()
+                        continue
                     if self._current(job[0]) and not self._fallbackPending.is_set():
                         epoch, index, settings, prepared = job
                         locale = self._voice_language(settings[0])
                         requested_model = self._models.get(locale, MODEL)
                         if requested_model == MODEL and (locale not in BASE_LANGUAGES or settings[0] not in self._voices):
                             settings = (self._bundledVoice(), *settings[1:])
+                            locale = self._voice_language(settings[0])
+                        fallback = self._fallback_target(settings[-1], locale)
+                        primary = requested_model
+                        keep_two = fallback is not None
+                        if not keep_two:
+                            for model in list(engines):
+                                if model != primary:
+                                    close_model(model)
                         try:
                             engine_for(requested_model, locale)
                         except (OSError, NativeError):
@@ -521,9 +604,12 @@ class SynthDriver(BaseSynth):
                                 raise
                             # A pack may be retired after the request was queued.
                             requested_model = MODEL
+                            primary = MODEL
+                            fallback = None
+                            keep_two = False
                             engine_for(MODEL, "en")
                             settings = (self._bundledVoice(), *settings[1:])
-                        self._render(engine_for, requested_model, epoch, index, settings, prepared)
+                        self._render(engine_for, requested_model, epoch, index, settings, prepared, fallback)
                 finally:
                     self._jobs.task_done()
                 if self._jobs.empty():
@@ -535,15 +621,18 @@ class SynthDriver(BaseSynth):
                 self._failure()
         finally:
             try:
-                if engine is not None:
+                for engine in reversed(engines.values()):
                     engine.close()
             finally:
                 if owns_player:
                     self._player.close()
 
-    def _report_engine_ready(self, engine, start):
+    def _set_backend_status(self, engine):
         self.backendGpuName = engine.gpu_name
         self._backendState = {"GPU (Vulkan)": "gpu", "CPU": "cpu-fallback" if self._useGpu else "cpu"}.get(engine.backend, "unknown")
+
+    def _report_engine_ready(self, engine, start):
+        self._set_backend_status(engine)
         log.info("Phonon %s engine ready: %d voices; load %.3f s.", engine.backend,
                  len(self._voices), time.monotonic() - start)
         if self.backendGpuName:

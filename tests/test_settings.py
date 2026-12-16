@@ -54,7 +54,8 @@ class SettingsTests(unittest.TestCase):
         self.gui.settingsDialogs = types.ModuleType("gui.settingsDialogs")
         self.gui.settingsDialogs.SettingsPanel = Panel
         wx = types.SimpleNamespace(Choice=Control, Button=Control, CheckBox=Control, TextCtrl=Control,
-            TE_READONLY=1, TE_MULTILINE=2, EVT_BUTTON="button", EVT_CHECKBOX="checkbox", EVT_TIMER="timer", EVT_WINDOW_DESTROY="destroy",
+            TE_READONLY=1, TE_MULTILINE=2, EVT_BUTTON="button", EVT_CHECKBOX="checkbox", EVT_CHOICE="choice",
+            EVT_TIMER="timer", EVT_WINDOW_DESTROY="destroy",
             Timer=lambda owner: Mock(), OK=4, ICON_ERROR=8)
         dependencies = {
             "addonHandler": self.addon,
@@ -116,8 +117,10 @@ class SettingsTests(unittest.TestCase):
 
     def test_gpu_updates_and_help_have_unique_mnemonics(self):
         labels = [control.label for control in self.panel.children]
-        self.assertEqual(labels, ["Use &GPU acceleration when available", "Graphics &adapter:", "&Status:", "Manage &languages...", "&Manage imported voices...", "Check for &updates:", "&Check for updates now", "&Help"])
-        self.assertEqual([label.split("&", 1)[1][0].lower() for label in labels], ["g", "a", "s", "l", "m", "u", "c", "h"])
+        self.assertEqual(labels, ["Use &GPU acceleration when available", "Graphics &adapter:", "&Status:",
+            "Fallback la&nguage:", "Fallback &voice:", "Manage &languages...", "&Manage imported voices...",
+            "Check for &updates:", "&Check for updates now", "&Help"])
+        self.assertEqual([label.split("&", 1)[1][0].lower() for label in labels], ["g", "a", "s", "n", "v", "l", "m", "u", "c", "h"])
         self.assertFalse(self.panel.gpu.GetValue())
         self.assertEqual(self.panel.interval.name, "Check for updates")
         self.assertEqual(self.panel.interval.choices, ["Never", "Hourly", "Daily"])
@@ -140,7 +143,7 @@ class SettingsTests(unittest.TestCase):
               patch.object(self.module._language_packs, "catalogue", return_value={})):
             panel = self.module.PhononSettingsPanel()
             panel.makeSettings(object())
-        self.assertEqual(panel.children[3:6], [panel.languages, panel.imports, panel.interval])
+        self.assertEqual(panel.children[5:8], [panel.languages, panel.imports, panel.interval])
         self.assertEqual(panel.languages.label, "Manage &languages...")
         self.assertEqual(panel.languages.bindings["button"], panel.onManageLanguages)
 
@@ -159,7 +162,34 @@ class SettingsTests(unittest.TestCase):
 
     def test_backend_is_read_only_and_tabbable_after_gpu(self):
         self.assertEqual(self.panel.backend.style, self.module.wx.TE_READONLY | self.module.wx.TE_MULTILINE)
-        self.assertEqual(self.panel.children[:5], [self.panel.gpu, self.panel.adapter, self.panel.backend, self.panel.languages, self.panel.imports])
+        self.assertEqual(self.panel.children[:5], [self.panel.gpu, self.panel.adapter, self.panel.backend,
+                         self.panel.fallbackLanguage, self.panel.fallbackVoice])
+
+    def test_fallback_choice_filters_voices_and_none_turns_it_off(self):
+        voices = {name: fixture.handler.VoiceInfo(name, name, language)
+                  for name, language in (("Asma", "ar"), ("Freya", "en_GB"), ("Tilly", "en_GB"))}
+        with patch.object(self.module, "voice_catalogue", return_value=voices):
+            panel = self.module.PhononSettingsPanel()
+            panel.makeSettings(object())
+            self.assertEqual(panel.fallbackLanguage.choices, ["None", "ar", "en_GB"])
+            self.assertFalse(panel.fallbackVoice.enabled)
+            panel.fallbackLanguage.SetSelection(2)
+            panel._onFallbackLanguage(None)
+            self.assertEqual(panel.fallbackVoice.choices, ["Freya", "Tilly"])
+            panel.fallbackVoice.SetSelection(1)
+            active = types.SimpleNamespace(name="phononLocal", setFallbackVoice=Mock())
+            with patch.object(fixture.handler, "getSynth", return_value=active):
+                panel.onSave()
+                self.assertEqual(self.module._settings.fallback_voice(), "Tilly")
+                active.setFallbackVoice.assert_called_with("Tilly")
+                reopened = self.module.PhononSettingsPanel()
+                reopened.makeSettings(object())
+                self.assertEqual(reopened._selectedFallbackVoice(), "Tilly")
+                panel.fallbackLanguage.SetSelection(0)
+                panel._onFallbackLanguage(None)
+                panel.onSave()
+                active.setFallbackVoice.assert_called_with("")
+                self.assertFalse(panel.fallbackVoice.enabled)
 
     def test_backend_refresh_does_not_rewrite_unchanged_text(self):
         original = self.panel.backend.SetValue

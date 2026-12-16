@@ -17,6 +17,8 @@ _LETTER_PROMPTS = {
         "o": "o!", "q": "ku!", "s": "ess!", "u": "u!", "x": "eks!", "y": "y!",
     },
     "pl": {
+        "0": "zero!", "1": "jeden!", "2": "dwa!", "3": "trzy!", "4": "cztery!", "5": "pi\u0119\u0107!",
+        "6": "sze\u015b\u0107!", "7": "siedem!", "8": "osiem!", "9": "dziewi\u0119\u0107!",
         "a": "a!!", "\u0105": "'\u0105?", "b": "be!", "c": "ce!", "\u0107": "cie!", "d": "de!!",
         "e": "e!!", "\u0119": "e z ogonkiem!", "f": "ef!", "g": "gie!", "h": "ha!", "i": "i!", "j": "jot!",
         "k": "ka!!", "l": "el!!", "\u0142": "e\u0142!!", "m": "em!!", "n": "en!", "\u0144": "e\u0144!!",
@@ -46,6 +48,58 @@ _KEY_NAMES = {
     "sv": {"c": "se", "t": "te"},
 }
 _MODIFIERS = ("shift", "control", "ctrl", "alt", "windows", "win", "nvda")
+_LATIN_LANGUAGES = frozenset({"en", "fr", "de", "es", "pt", "fi", "it", "no", "nl", "pl", "sv"})
+_WEB_TOKEN = re.compile(r"(?:https?://|www\.)\S+|(?<!\S)[\w.+-]+@[\w.-]+\.[a-z]{2,}", re.IGNORECASE)
+
+
+def _script(language):
+    if language == "ar":
+        return "ARABIC"
+    return "LATIN" if language in _LATIN_LANGUAGES else None
+
+
+def _script_runs(text, primary, fallback, default):
+    def classify(segment):
+        for index, char in enumerate(segment):
+            if char.isalpha():
+                script = unicodedata.name(char, "").split(" ", 1)[0]
+                if script in (primary, fallback):
+                    yield index, script
+
+    def signals():
+        end = 0
+        for token in _WEB_TOKEN.finditer(text):
+            yield from ((end + offset, script) for offset, script in classify(text[end:token.start()]))
+            yield token.start(), "LATIN"
+            end = token.end()
+        yield from ((end + offset, script) for offset, script in classify(text[end:]))
+
+    start, previous = 0, None
+    for offset, script in signals():
+        if previous is not None and previous != script:
+            yield ("fallback" if previous == fallback else "primary", text[start:offset])
+            start = offset
+        previous = script
+    yield ("fallback" if (previous or default) == fallback else "primary", text[start:])
+
+
+def route_fallback(prepared, primary, fallback, language):
+    """Route prose only; keep playback indexes, spelling and explicit other languages intact."""
+    tag = None
+    primary_script, fallback_script = _script(primary), _script(fallback)
+    use_scripts = {primary_script, fallback_script} == {"ARABIC", "LATIN"}
+    for kind, value in prepared:
+        if kind == "language":
+            tag = language(value) if value else None
+        if kind == "text" and tag in (None, primary, fallback):
+            if use_scripts:
+                yield from _script_runs(value, primary_script, fallback_script,
+                                        fallback_script if tag == fallback else primary_script)
+                continue
+            if tag == fallback:
+                yield "fallback", value
+                continue
+        yield kind, value
 
 
 def _is_single_key(text):

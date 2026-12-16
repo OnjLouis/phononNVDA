@@ -21,6 +21,7 @@ def save_interval(value):
 def _engine_preferences():
     config.conf.spec['phononLocalEngine'] = {
         'useGpu': 'boolean(default=True)', 'gpuAdapter': 'string(default="")',
+        'fallbackVoice': 'string(default="")',
     }
     return config.conf['phononLocalEngine']
 
@@ -48,3 +49,12 @@ def save_gpu_adapter(value):
     if not _valid_adapter(value):
         raise ValueError('Invalid graphics adapter preference')
     _engine_preferences()['gpuAdapter'] = value
+
+
+def fallback_voice():
+    value = _engine_preferences().get('fallbackVoice', '')
+    return value if isinstance(value, str) else ''
+
+
+def save_fallback_voice(voice):
+    _engine_preferences()['fallbackVoice'] = voice

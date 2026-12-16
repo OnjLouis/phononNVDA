@@ -3,6 +3,7 @@
 
 Source: https://huggingface.co/gradium/phonon-voices/blob/0ee17205f254b5abc43b266c8a0f215565c352f7/voices.jsonl
 Additional voices: https://huggingface.co/gradium/phonon-voices/blob/bedb08b99d9e5470eb17fc0005b0049c7e54f748/voices.jsonl
+English additions: https://huggingface.co/gradium/phonon-voices/blob/48cc4f312168a83651a71485b58640f09ad4bc36/voices.jsonl
 Copyright Gradium. See CATALOGUE-LICENSE.txt in the add-on root.
 Character voices have language English but no regional locale in the source.
 """
@@ -23,10 +24,12 @@ GROUPS = {
     "en_GB": (
         "Maeve", "Freya", "Pippa", "Elodie-Rose", "Imogen", "Lottie", "Alfie",
         "Hugh", "Edwin", "Spencer", "Toby", "Teddy", "Bryony",
+        "Reuben", "Tilly",
     ),
     "en_US": (
         "Zoey", "Juniper", "Everly", "Harper", "Hadley", "Delia", "Easton",
         "Micah", "Trevor", "Russell", "Preston", "Miles",
+        "Sterling", "Marlowe", "Brooklyn",
     ),
     "es_ES": (
         "Noa", "Luc\u00eda-Sol", "Candela", "Celia", "Alba", "Alicia", "Marcos",
