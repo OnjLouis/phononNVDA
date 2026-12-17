@@ -540,6 +540,26 @@ class DriverTests(unittest.TestCase):
         self.assertEqual(FakeEngine.temperatures, [0.3, 0.7])
         self.assertEqual(self.driver.voice, "Freya")
 
+    def test_arabic_hamza_typing_echo_and_spelling_preserve_prose_and_indexes(self):
+        arabic = Path(self.folder.name) / "models" / "ar"
+        (arabic / "voices").mkdir(parents=True)
+        (arabic / "voices" / "Asma.safetensors").touch()
+        for name in ("config.json", "tokenizer.json", "model.q8.gguf"):
+            (arabic / name).touch()
+        self.driver.refreshLanguagePacks()
+        self.driver.voice = "Asma"
+        raw, decomposed = "\u0623", "\u0627\u0654"
+        phrase = raw + "\u0633\u062a\u0627\u0630 " + raw
+        expected = "\u0647\u064e\u0645\u0652\u0632\u064e\u0629 \u0641\u064e\u0648\u0652\u0642\u064e \u0627\u0644\u0623\u064e\u0644\u0650\u0641!"
+        self.driver.speak([raw, commands.IndexCommand(1), commands.CharacterModeCommand(True),
+                           decomposed, commands.CharacterModeCommand(False), commands.IndexCommand(2),
+                           phrase, commands.IndexCommand(3)])
+        wait_for(lambda: len(self.driver._player.callbacks) == 4)
+        self.driver._player.drain()
+        self.assertEqual(FakeEngine.calls, [(expected, "Asma", "ar"), (expected, "Asma", "ar"),
+                                            (phrase, "Asma", "ar")])
+        self.assertEqual([item["index"] for item in notice.items], [1, 2, 3])
+
     def test_character_names_do_not_apply_to_a_language_that_failed_to_load(self):
         polish = Path(self.folder.name) / "models" / "pl"
         (polish / "voices").mkdir(parents=True)

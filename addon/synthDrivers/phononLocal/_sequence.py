@@ -8,11 +8,15 @@ from ._key_names import key_name
 from ._runtime import MAX_INPUT
 
 
+_HAMZA_ABOVE_ALIF = "\u0623"
+_HAMZA_ABOVE_ALIF_NAME = "\u0647\u064e\u0645\u0652\u0632\u064e\u0629 \u0641\u064e\u0648\u0652\u0642\u064e \u0627\u0644\u0623\u064e\u0644\u0650\u0641!"
+
 # Bare letters and digits can sound like unfinished phrases to the model.
 # These prompts are for isolated spelling requests, not normal text.
 _LETTER_PROMPTS = {
     # Some short written names still cause run-ons; use the tested prompt variants.
-    "ar": {"\u062f": "\u062f\u064e\u0627\u0644\u0652!", "\u0645": "\u0645\u0650\u064a\u0645\u0652!"},
+    "ar": {_HAMZA_ABOVE_ALIF: _HAMZA_ABOVE_ALIF_NAME,
+           "\u062f": "\u062f\u064e\u0627\u0644\u0652!", "\u0645": "\u0645\u0650\u064a\u0645\u0652!"},
     "fi": {"b": "be!", "e": "e-kirjain!", "f": "\u00e4ff\u00e4!", "g": "gee?",
            "i": "i-kirjain!", "j": "ji!", "o": "o-kirjain!", "u": "u-kirjain!", "y": "y-kirjain!"},
     "hi": {vowel: vowel + "!" for vowel in "\u0905\u0906\u0907\u0908\u0909\u090a\u090b\u090f\u0910\u0913\u0914"},
@@ -113,6 +117,7 @@ def _is_single_key(text):
 
 
 def character_prompt(character, locale, *, input_help=False, voice_locale=None):
+    character = unicodedata.normalize("NFC", character)
     if not _is_single_key(character):
         return None
     digit = unicodedata.decimal(character, None)
@@ -126,6 +131,13 @@ def character_prompt(character, locale, *, input_help=False, voice_locale=None):
         return prompt
     name = key_name(character, locale, voice_locale)
     return name + "!" if name is not None else None
+
+
+def isolated_arabic_prompt(text, locale):
+    # A typing echo may arrive without an explicit spelling command.
+    if locale == "ar" and text in (_HAMZA_ABOVE_ALIF, "\u0627\u0654"):
+        return _HAMZA_ABOVE_ALIF_NAME
+    return None
 
 
 def input_help_context():

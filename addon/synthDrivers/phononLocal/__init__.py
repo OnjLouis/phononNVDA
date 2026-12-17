@@ -16,7 +16,7 @@ from synthDriverHandler import SynthDriver as BaseSynth, VoiceInfo, synthDoneSpe
 
 from ._audio import PAUSE_LENGTHS, PauseAdjuster, Processor, boost_pcm, percent, prepare_volume_boost
 from ._runtime import BASE_LANGUAGES, Engine, MODEL, NativeError, SAMPLE_RATE, WINDOWS, available, import_locales, language, language_models
-from ._sequence import character_prompt, events, expand_control_abbreviation, input_help_context, route_fallback
+from ._sequence import character_prompt, events, expand_control_abbreviation, input_help_context, isolated_arabic_prompt, route_fallback
 from ._tagged import TaggedEngines, resolve_voice
 from . import _imports, _runtime, _settings
 from ._voice_languages import GROUPS, MODEL_GROUPS, normalise
@@ -440,6 +440,8 @@ class SynthDriver(BaseSynth):
                     info = self._voices.get(target_voice)
                     prompt = character_prompt(key, target_locale, input_help=kind in ("key", "shortcut"),
                                               voice_locale=info.language if info else None)
+                else:
+                    prompt = isolated_arabic_prompt(text, target_locale)
                 spoken = prefix + prompt if prompt is not None else text
                 # Keep named spellings predictable, without changing variation for prose.
                 temperature = VOICE_VARIATIONS["default"][1] if prompt is not None else reading_temperature

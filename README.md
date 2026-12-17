@@ -7,6 +7,11 @@ available as optional downloads and work offline once installed.
 
 ## Changelog
 
+### 2.0.9 (Windows and Linux)
+
+- Arabic typing echo and spelling now name hamza above alif instead of
+  passing the isolated character to the speech model. Arabic words are unchanged.
+
 ### 2.0.6 (Windows)
 
 - Optional fallback voice for mixed-language reading. Arabic and Latin text
