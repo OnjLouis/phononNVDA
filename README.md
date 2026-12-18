@@ -202,6 +202,12 @@ Rate, Rate boost, Pitch and Volume use NVDA's streaming Sonic processing.
 **Volume boost** makes Phonon louder at the same Volume setting. Start with
 Volume turned down before enabling it, then raise Volume to a comfortable
 level. Volume 0 still mutes speech.
+
+Use **Treble gain** in Speech settings or **Treble** in the synth settings ring
+to adjust high frequencies. Choose **+3 dB** or **+6 dB** for a brighter
+sound, or **0 dB** (the default) for the original sound. Phonon remembers
+the setting separately for each built-in or imported voice.
+
 **Pause length** is available in the synth settings ring and Speech settings.
 **Default** leaves Phonon's audio unchanged. **Shorter** trims sustained quiet
 gaps, and **Longer** adds time to sustained gaps between spoken sounds.

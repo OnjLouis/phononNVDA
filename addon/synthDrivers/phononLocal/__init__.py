@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Offline Phonon speech with NVDA playback-timed notifications."""
 from collections import OrderedDict
+import json
 import queue
 import threading
 import time
@@ -14,7 +15,7 @@ from logHandler import log
 from speech.commands import BreakCommand, CharacterModeCommand, IndexCommand, PitchCommand, LangChangeCommand
 from synthDriverHandler import SynthDriver as BaseSynth, VoiceInfo, synthDoneSpeaking, synthIndexReached
 
-from ._audio import PAUSE_LENGTHS, PauseAdjuster, Processor, boost_pcm, percent, prepare_volume_boost
+from ._audio import PAUSE_LENGTHS, PauseAdjuster, Processor, Treble, boost_pcm, percent, prepare_volume_boost
 from ._runtime import BASE_LANGUAGES, Engine, MODEL, NativeError, SAMPLE_RATE, WINDOWS, available, import_locales, language, language_models
 from ._sequence import character_prompt, events, expand_control_abbreviation, input_help_context, isolated_arabic_prompt, route_fallback
 from ._tagged import TaggedEngines, resolve_voice
@@ -23,6 +24,7 @@ from ._voice_languages import GROUPS, MODEL_GROUPS, normalise
 
 GPU_STARTUP_TIMEOUT = 5.0
 _REFRESH_FALLBACK_MODELS = object()
+TREBLE_LEVELS = {"0": "0 dB", "3": "+3 dB", "6": "+6 dB"}
 
 
 # Temperature scales sampling variation; it does not select a speaking style.
@@ -31,6 +33,19 @@ VOICE_VARIATIONS = {
     "default": ("Default", 0.3),
     "more": ("More", 0.7),
 }
+
+
+def _voice_treble(raw):
+    if not isinstance(raw, str) or len(raw) > 65536:
+        return {}
+    try:
+        levels = json.loads(raw)
+    except (ValueError, RecursionError):
+        return {}
+    if not isinstance(levels, dict):
+        return {}
+    return {key: value for key, value in levels.items()
+            if isinstance(value, str) and value in TREBLE_LEVELS and value != "0"}
 
 
 def stock_voice_files(models=None):
@@ -74,6 +89,7 @@ class SynthDriver(BaseSynth):
         DriverSetting("pauseLength", "Pa&use length", availableInSettingsRing=True, defaultVal="default"),
         BooleanDriverSetting("smoothSayAll", "Smoo&th Say All", availableInSettingsRing=True, defaultVal=False),
         DriverSetting("voiceVariation", "Voice variatio&n", availableInSettingsRing=True, defaultVal="default"),
+        DriverSetting("treble", "Treble ga&in", availableInSettingsRing=True, defaultVal="0", displayName="Treble"),
     )
     supportedCommands = {IndexCommand, PitchCommand, BreakCommand, CharacterModeCommand, LangChangeCommand}
     supportedNotifications = {synthIndexReached, synthDoneSpeaking}
@@ -100,6 +116,7 @@ class SynthDriver(BaseSynth):
         self._pauseLength = "default"
         self._smoothSayAll = False
         self._voiceVariation = "default"
+        self._trebleByVoice = {}
         self._lock = threading.Lock()
         self._control = threading.RLock()
         self._epoch = threading.Event()
@@ -128,9 +145,26 @@ class SynthDriver(BaseSynth):
             self.terminate()
             raise
 
+    def getConfigSpec(self):
+        spec = super().getConfigSpec()
+        spec["trebleByVoice"] = 'string(default="{}")'
+        return spec
+
+    def saveSettings(self):
+        super().saveSettings()
+        config.conf["speech"][self.name]["trebleByVoice"] = json.dumps(self._trebleByVoice, sort_keys=True)
+
     def loadSettings(self, onlyChanged=False):
-        self.locale = config.conf["speech"][self.name].get("locale") or "all"
+        saved = config.conf["speech"][self.name]
+        self.locale = saved.get("locale") or "all"
+        saved_voice = saved.get("voice")
+        levels = _voice_treble(saved.get("trebleByVoice"))
+        self._trebleByVoice = levels
+        # A ring gesture may have saved a newer level for the selected voice only.
         super().loadSettings(onlyChanged)
+        if self._voice != saved_voice:
+            # Do not transfer a missing voice's level to its replacement.
+            self._trebleByVoice = levels
 
     def _get_availableVoices(self):
         if self._locale == "all":
@@ -271,6 +305,21 @@ class SynthDriver(BaseSynth):
     def _set_volume(self, value):
         self._volume = percent(value)
 
+    def _get_availableTrebles(self):
+        return OrderedDict((key, StringParameterInfo(key, label)) for key, label in TREBLE_LEVELS.items())
+
+    def _get_treble(self):
+        return self._trebleByVoice.get(self._voice, "0")
+
+    def _set_treble(self, value):
+        # Queued speech keeps its own snapshot even if a ring gesture changes the gain.
+        levels = self._trebleByVoice.copy()
+        if isinstance(value, str) and value in TREBLE_LEVELS and value != "0":
+            levels[self._voice] = value
+        else:
+            levels.pop(self._voice, None)
+        self._trebleByVoice = levels
+
     def _get_volumeBoost(self):
         return self._volumeBoost
 
@@ -322,7 +371,8 @@ class SynthDriver(BaseSynth):
                     return
                 self._latest_job += 1
                 settings = (self._voice, self._rate, self._pitch, self._volume, self._rateBoost,
-                            self._volumeBoost, self._pauseLength, self._voiceVariation, self._fallbackVoice)
+                            self._volumeBoost, self._pauseLength, self._voiceVariation, self._trebleByVoice,
+                            self._fallbackVoice)
                 self._jobs.put((self._epoch, self._latest_job, settings, prepared))
 
     def cancel(self):
@@ -364,7 +414,7 @@ class SynthDriver(BaseSynth):
                 tagged=None, mappings=None):
         if not self._current(epoch):
             return
-        voice, rate, pitch, volume, boost, volume_boost, pause_length, voice_variation, _ = settings
+        voice, rate, pitch, volume, boost, volume_boost, pause_length, voice_variation, levels, _ = settings
         previous_engine = None
         previous_temperature = None
         reading_temperature = VOICE_VARIATIONS[voice_variation][1]
@@ -376,9 +426,14 @@ class SynthDriver(BaseSynth):
         if fallback is not None:
             prepared = route_fallback(prepared, voice_locale, fallback[2], language)
 
+        def treble_for(voice_id):
+            return Treble(int(levels[voice_id])) if voice_id in levels else None
+
         def feed_audio(data):
             if not data:
                 return self._current(epoch)
+            if treble is not None:
+                data = treble.process(data)
             return self._feed(epoch, boost_pcm(data) if volume_boost else data)
 
         for kind, value in prepared:
@@ -448,6 +503,7 @@ class SynthDriver(BaseSynth):
                 processor = Processor(rate, pitch, volume, boost, trim_leading_silence)
                 trim_leading_silence = False
                 pauses = PauseAdjuster(pause_length, volume) if volume and pause_length != "default" else None
+                treble = treble_for(alternate[1] if alternate is not None else target_voice)
 
                 def consume(pcm, count):
                     if not self._current(epoch):
@@ -462,6 +518,7 @@ class SynthDriver(BaseSynth):
                 if not rendered and self._current(epoch):
                     if alternate is not None:
                         target_voice, target_locale = voice, voice_locale
+                        treble = treble_for(voice)
                         engine = engine_for(primary_model, voice_locale)
                     if not self._current(epoch):
                         return
