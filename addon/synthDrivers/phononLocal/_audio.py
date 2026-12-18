@@ -5,6 +5,7 @@ from collections import deque
 from functools import cache
 from itertools import chain
 import importlib.util
+import math
 import sys
 
 from ._runtime import SAMPLE_RATE
@@ -24,6 +25,8 @@ _BOOST_GAIN_DENOMINATOR = 2
 _BOOST_KNEE = 19660
 _BOOST_CEILING = 29204  # -1 dBFS in signed PCM16.
 _BOOST_SPAN = _BOOST_CEILING - _BOOST_KNEE
+_TREBLE_KNEE = 26000
+_TREBLE_SPAN = 32000 - _TREBLE_KNEE
 _NVDA_SILENCE_PEAK = _PCM16_MAX // 1024
 _DECODER_START_SCAN_SAMPLES = SAMPLE_RATE * 20 // 1000
 _DECODER_START_QUIET_SAMPLES = SAMPLE_RATE * 5 // 1000
@@ -82,6 +85,37 @@ def prepare_volume_boost():
 def boost_pcm(pcm):
     """Apply a bounded gain to mono PCM16 after the normal speech controls."""
     return array("h", map(prepare_volume_boost().__getitem__, memoryview(pcm).cast("h"))).tobytes()
+
+
+class Treble:
+    """Streaming 3.5 kHz high shelf (S=1), with state local to one utterance."""
+
+    def __init__(self, db):
+        a = 10 ** (db / 40)
+        omega = 2 * math.pi * 3500 / SAMPLE_RATE
+        c, r = math.cos(omega), math.sqrt(2 * a) * math.sin(omega)
+        h, k = a + 1, a - 1
+        a0 = h - k * c + r
+        self._b = (a * (h + k * c + r) / a0, -2 * a * (k + h * c) / a0, a * (h + k * c - r) / a0)
+        self._a = (2 * (k - h * c) / a0, (h - k * c - r) / a0)
+        self._state = (0.0, 0.0)
+
+    def process(self, pcm):
+        b0, b1, b2 = self._b
+        a1, a2 = self._a
+        u, v = self._state
+        output = array("h")
+        for x in memoryview(pcm).cast("h"):
+            y = b0 * x + u
+            u = b1 * x - a1 * y + v
+            v = b2 * x - a2 * y
+            peak = abs(y)
+            if peak > _TREBLE_KNEE:
+                excess = peak - _TREBLE_KNEE
+                y = math.copysign(_TREBLE_KNEE + _TREBLE_SPAN * excess / (_TREBLE_SPAN + excess), y)
+            output.append(round(y))
+        self._state = (u, v)
+        return output.tobytes()
 
 
 class PauseAdjuster:

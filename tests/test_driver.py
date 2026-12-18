@@ -1,6 +1,7 @@
 """Speech lifecycle regressions with isolated NVDA interfaces and no playback."""
 import ctypes
 import importlib
+import math
 import os
 import struct
 from pathlib import Path
@@ -32,6 +33,7 @@ class Base:
     def invalidateCache(self): pass
     def terminate(self): pass
     def initSettings(self): pass
+    def saveSettings(self): pass
     def loadSettings(self, onlyChanged=False): pass
 
 
@@ -98,6 +100,29 @@ sys.modules["speech"].getCurrentLanguage = lambda: "en_GB"
 
 
 class AudioRateTests(unittest.TestCase):
+    def test_treble_shelf_response_and_chunk_boundaries(self):
+        for db in (3, 6):
+            for hz, gain in ((300, 0), (3500, db / 2), (9000, db)):
+                tone = [round(3000 * math.sin(2 * math.pi * hz * i / driver_module.SAMPLE_RATE))
+                        for i in range(2400)]
+                pcm = struct.pack("<2400h", *tone)
+                expected = driver_module.Treble(db).process(pcm)
+                filt = driver_module.Treble(db)
+                chunks = [filt.process(pcm[i:i + 74]) for i in range(0, len(pcm), 74)]
+                self.assertEqual(b"".join(chunks), expected)
+                output = struct.unpack("<2400h", expected)
+                ratio = sum(x * x for x in output[240:]) / sum(x * x for x in tone[240:])
+                self.assertAlmostEqual(10 * math.log10(ratio), gain, delta=0.05)
+
+    def test_treble_preserves_silence_and_limits_peaks(self):
+        filt = driver_module.Treble(6)
+        self.assertEqual(filt.process(b""), b"")
+        self.assertEqual(filt.process(bytes(960)), bytes(960))
+        peaks = struct.pack("<hh", -32768, 32767) * 100
+        out = struct.unpack("<200h", filt.process(peaks))
+        self.assertLessEqual(max(map(abs, out)), 32000)
+        self.assertTrue(all(x < 0 < y for x, y in zip(out[::2], out[1::2])))
+
     def test_volume_boost_is_bounded_monotonic_and_preserves_mute(self):
         audio = importlib.import_module("synthDrivers.phononLocal._audio")
         inputs = tuple(range(-32768, 32768))
@@ -305,6 +330,90 @@ class DriverTests(unittest.TestCase):
         self.driver._player.drain()
         self.assertEqual(notice.items[0]["index"], 2)
         self.assertEqual(len(done.items), 1)
+
+    def test_treble_ring_is_neutral_by_default_and_remembers_each_voice(self):
+        setting = next(s for s in self.driver.supportedSettings if s and s.id == "treble")
+        self.assertTrue(setting.availableInSettingsRing)
+        choices = getattr(self.driver, f"available{setting.id.capitalize()}s")
+        self.assertEqual([s.displayName for s in choices.values()], ["0 dB", "+3 dB", "+6 dB"])
+        self.assertEqual(self.driver.treble, "0")
+        self.driver.treble = "6"
+        self.driver.voice = "Pippa"
+        self.assertEqual(self.driver.treble, "0")
+        self.driver.treble = "3"
+        with patch.dict(config.conf["speech"], {"phononLocal": {"voice": "Pippa"}}):
+            self.driver.saveSettings()
+            self.driver.treble = "0"
+            self.driver.loadSettings()
+            self.assertEqual(self.driver.treble, "3")
+            self.driver.voice = "Freya"
+            self.assertEqual(self.driver.treble, "6")
+            self.driver.treble = "invalid"
+            self.assertEqual(self.driver.treble, "0")
+
+    def test_treble_ignores_invalid_saved_levels(self):
+        for raw in ("{", "[]", None, '{"Freya": "0", "Zoey": "24", "Pippa": []}'):
+            self.assertEqual(driver_module._voice_treble(raw), {})
+
+    def test_treble_ring_override_does_not_transfer_from_a_missing_voice(self):
+        def load(driver, onlyChanged):
+            driver.voice = saved["voice"]
+            driver.treble = saved["treble"]
+
+        saved = {"voice": "Freya", "treble": "6", "trebleByVoice": '{"Freya":"3"}'}
+        with patch.dict(config.conf["speech"], {"phononLocal": saved}), patch.object(Base, "loadSettings", load):
+            self.driver.loadSettings()
+            self.assertEqual(self.driver.treble, "6")
+            saved["voice"] = "missing"
+            self.driver.loadSettings()
+            self.assertNotEqual(self.driver.voice, "missing")
+            self.assertNotEqual(self.driver.treble, "6")
+
+    def test_treble_covers_tail_but_not_breaks_and_bypasses_neutral_pcm(self):
+        pcm = struct.pack("<hh", 12000, -12000) * 4
+        tail = bytes(32)
+        with patch.object(Processor, "process", return_value=pcm), patch.object(Processor, "finish", return_value=tail):
+            for level in ("0", "6", "0"):
+                self.driver.treble = level
+                self.driver.speak(["test", commands.BreakCommand(20), commands.IndexCommand(3)])
+                wait_for(lambda: len(self.driver._player.callbacks) == 2)
+                data, end, gap = self.driver._player.audio[-3:]
+                expected = driver_module.Treble(6).process(pcm + tail) if level == "6" else pcm + tail
+                self.assertEqual(data + end, expected)
+                self.assertEqual(gap, bytes(2 * driver_module.SAMPLE_RATE // 50))
+                self.driver._player.drain()
+                self.assertEqual(notice.items[-1]["index"], 3)
+
+    def test_treble_follows_the_fallback_voice(self):
+        self._arabic_pack()
+        self.driver.voice = "Asma"
+        self.driver.treble = "6"
+        self.driver._fallbackVoice = "Freya"
+        pcm = struct.pack("<hh", 2000, -2000) * 4
+        with patch.object(Processor, "process", return_value=pcm):
+            self.driver.speak(["\u0645\u0631\u062d\u0628\u0627 Windows"])
+            wait_for(lambda: len(self.driver._player.callbacks) == 1)
+        self.assertEqual(self.driver._player.audio, [driver_module.Treble(6).process(pcm), pcm])
+
+    def test_treble_follows_a_tagged_voice_and_reverts_if_its_model_fails(self):
+        self._arabic_pack()
+        self.driver.voice = "Asma"
+        self.driver.treble = "3"
+        self.driver.voice = "Freya"
+        self.driver.treble = "6"
+        self.driver.setTaggedVoices({"ar": "Asma"})
+        pcm = struct.pack("<hh", 2000, -2000) * 4
+        sequence = [commands.LangChangeCommand(lang="ar"), "test"]
+        with patch.object(Processor, "process", return_value=pcm), patch.object(
+                driver_module.TaggedEngines, "speak", side_effect=lambda *args: args[-1](None, 8)) as tagged:
+            self.driver.speak(sequence)
+            wait_for(lambda: len(self.driver._player.callbacks) == 1)
+            tagged.side_effect = None
+            tagged.return_value = False
+            self.driver.speak(sequence)
+            wait_for(lambda: len(self.driver._player.callbacks) == 2)
+        self.assertEqual(tagged.call_count, 2)
+        self.assertEqual(self.driver._player.audio, [driver_module.Treble(db).process(pcm) for db in (3, 6)])
 
     def test_pause_ring_defaults_and_leaves_explicit_break_unchanged(self):
         self.assertEqual(self.driver.pauseLength, "default")
