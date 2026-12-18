@@ -355,6 +355,26 @@ class DriverTests(unittest.TestCase):
         for raw in ("{", "[]", None, '{"Freya": "0", "Zoey": "24", "Pippa": []}'):
             self.assertEqual(driver_module._voice_treble(raw), {})
 
+    def test_treble_saves_to_the_profile_the_driver_loaded(self):
+        old_stack = []
+        old = {"speech": {"phononLocal": {}}}
+        active = Config(speech={"phononLocal": {}})
+        active.rootSection = types.SimpleNamespace(profiles=[], _cache={"old": True})
+        active.spec = {}
+        self.driver._settingsProfiles = old_stack
+        self.driver.treble = "6"
+
+        def section(manager, path, spec, profiles):
+            self.assertIs(manager, active)
+            self.assertIs(profiles, old_stack)
+            return old
+
+        with patch.object(config, "conf", active), patch.object(config, "AggregatedSection", section, create=True):
+            self.driver.saveSettings()
+        self.assertEqual(driver_module._voice_treble(old["speech"]["phononLocal"]["trebleByVoice"]), {"Freya": "6"})
+        self.assertNotIn("trebleByVoice", active["speech"]["phononLocal"])
+        self.assertFalse(active.rootSection._cache)
+
     def test_treble_ring_override_does_not_transfer_from_a_missing_voice(self):
         def load(driver, onlyChanged):
             driver.voice = saved["voice"]

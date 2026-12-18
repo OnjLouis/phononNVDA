@@ -7,6 +7,12 @@ available as optional downloads and work offline once installed.
 
 ## Changelog
 
+### 2.0.10 (Windows)
+
+- Supports the NVDA 2027.1 beta without raising the minimum NVDA version.
+- Adds per-voice Treble gain at 0, +3 or +6 dB. The default leaves speech unchanged.
+- Thanks to [kazek5p-git](https://github.com/kazek5p-git) for [compatibility](https://github.com/OnjLouis/phononNVDA/pull/14) and [treble](https://github.com/OnjLouis/phononNVDA/pull/15).
+
 ### 2.0.9 (Windows and Linux)
 
 - Arabic typing echo and spelling now name hamza above alif instead of

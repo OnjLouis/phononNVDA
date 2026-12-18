@@ -152,7 +152,17 @@ class SynthDriver(BaseSynth):
 
     def saveSettings(self):
         super().saveSettings()
-        config.conf["speech"][self.name]["trebleByVoice"] = json.dumps(self._trebleByVoice, sort_keys=True)
+        manager = config.conf
+        root = getattr(manager, "rootSection", None)
+        profiles = getattr(self, "_settingsProfiles", None)
+        levels = json.dumps(self._trebleByVoice, sort_keys=True)
+        # Match NVDA's recorded profile stack when it saves after a profile transition.
+        if root is not None and profiles is not None and profiles is not root.profiles:
+            previous = config.AggregatedSection(manager, (), manager.spec, profiles)
+            previous["speech"][self.name]["trebleByVoice"] = levels
+            root._cache.clear()
+        else:
+            manager["speech"][self.name]["trebleByVoice"] = levels
 
     def loadSettings(self, onlyChanged=False):
         saved = config.conf["speech"][self.name]
