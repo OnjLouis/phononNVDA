@@ -692,6 +692,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         super().__init__()
         self._registered = False
         self._updater = None
+        self._writerChunks = None
         if getattr(globalVars.appArgs, "secure", False):
             return
         if _runtime.WINDOWS:
@@ -708,8 +709,23 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
             categories.append(PhononSettingsPanel)
         self._registered = True
 
+    def event_gainFocus(self, obj, nextHandler):
+        try:
+            if self._registered and _runtime.WINDOWS and obj.appModule.appName in ("soffice", "fedra"):
+                if self._writerChunks is None:
+                    from ._writer import WriterChunks
+
+                    self._writerChunks = WriterChunks()
+                self._writerChunks.attach(obj)
+        finally:
+            nextHandler()
+
+    event_documentLoadComplete = event_gainFocus
+
     def terminate(self):
         global _updater
+        if self._writerChunks is not None:
+            self._writerChunks.close()
         _packJobs.cancel()
         if self._updater is not None:
             self._updater.stop()

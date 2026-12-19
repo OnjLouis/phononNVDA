@@ -7,6 +7,11 @@ available as optional downloads and work offline once installed.
 
 ## Changelog
 
+### 2.0.12 (Windows)
+
+- Adds **Experimental Say All smoothing** to the synth settings ring and Speech
+  settings for stock LibreOffice Writer and Fedra's post viewer.
+
 ### 2.0.10 (Windows)
 
 - Supports the NVDA 2027.1 beta without raising the minimum NVDA version.
@@ -223,6 +228,17 @@ These options do not change punctuation or explicit pauses requested by NVDA.
 Windows text fields and documents when Phonon is selected. Real paragraph
 breaks, ordinary arrow-key navigation, and NVDA's explicit **Line** reading
 unit are unchanged. Unsupported apps use normal NVDA reading.
+
+**Experimental Say All smoothing** is a separate, off-by-default
+option in the synth settings ring and Speech settings. Start Say All again
+after changing it. It uses NVDA's Sentence or Paragraph
+reading unit in stock LibreOffice Writer and Fedra's View Post dialog.
+With Line selected, it leaves reading unchanged. Older versions of NVDA
+use sentences where supported and paragraphs otherwise.
+When you stop Say All, the caret follows the start of the chunk
+being spoken, not the exact word or visual line. This option does not replace
+the reader supplied by LibreOffice Enchanced or change reading in other apps.
+It does not remove actual paragraph breaks from the text.
 
 Audio plays through NVDA's selected output device. Shift pauses or resumes;
 Control stops speech. The engine finishes its current calculation before

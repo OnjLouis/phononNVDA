@@ -88,6 +88,8 @@ class SynthDriver(BaseSynth):
         BooleanDriverSetting("volumeBoost", "Volume &boost", availableInSettingsRing=True, defaultVal=False),
         DriverSetting("pauseLength", "Pa&use length", availableInSettingsRing=True, defaultVal="default"),
         BooleanDriverSetting("smoothSayAll", "Smoo&th Say All", availableInSettingsRing=True, defaultVal=False),
+        *((BooleanDriverSetting("experimentalSayAll", "Experimental Say &All smoothing",
+                                availableInSettingsRing=True, defaultVal=False),) if WINDOWS else ()),
         DriverSetting("voiceVariation", "Voice variatio&n", availableInSettingsRing=True, defaultVal="default"),
         DriverSetting("treble", "Treble ga&in", availableInSettingsRing=True, defaultVal="0", displayName="Treble"),
     )
@@ -115,6 +117,7 @@ class SynthDriver(BaseSynth):
         self._volumeBoost = False
         self._pauseLength = "default"
         self._smoothSayAll = False
+        self._experimentalSayAll = False
         self._voiceVariation = "default"
         self._trebleByVoice = {}
         self._lock = threading.Lock()
@@ -359,6 +362,12 @@ class SynthDriver(BaseSynth):
 
     def _set_smoothSayAll(self, value):
         self._smoothSayAll = bool(value)
+
+    def _get_experimentalSayAll(self):
+        return self._experimentalSayAll
+
+    def _set_experimentalSayAll(self, value):
+        self._experimentalSayAll = bool(value)
 
     def _get_availableVoicevariations(self):
         return OrderedDict((mode, StringParameterInfo(mode, label))
