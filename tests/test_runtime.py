@@ -95,6 +95,18 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(runtime.language('pt_BR'), 'pt')
         self.assertEqual(runtime.language('unknown'), 'en')
 
+    def test_speech_uses_british_locale_only_for_english_requests(self):
+        for voice, locale, expected in (
+            ("Freya", "en", b"en-gb"), ("Juniper", "en", b"en"),
+            ("Freya", "nl", b"nl"), ("Freya", "ar", b"ar"),
+            ("imported-demo", "en_GB", b"en-gb"), ("Juniper", "en_US", b"en"),
+        ):
+            with self.subTest(voice=voice, locale=locale), \
+                 patch.object(self.engine, "_select_voice"), \
+                 patch.object(self.engine._dll, "ptts_set_language", return_value=True) as native:
+                self.engine.speak("105", voice, locale, threading.Event(), lambda *a: True)
+                native.assert_called_once_with(1, expected)
+
     def test_temperature_uses_the_handle_and_rejects_native_failure(self):
         with patch.object(self.engine._dll, 'ptts_set_temperature', return_value=True, create=True) as set_value:
             self.engine.set_temperature(0.7)

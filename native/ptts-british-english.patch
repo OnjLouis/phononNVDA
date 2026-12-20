@@ -1,0 +1,161 @@
+diff --git a/ptts/src/preprocess.rs b/ptts/src/preprocess.rs
+--- a/ptts/src/preprocess.rs
++++ b/ptts/src/preprocess.rs
+@@ -875,6 +875,7 @@ impl Normalize {
+ 
+     /// This policy with `rules` instead. A no-op on [`Self::OFF`], which rewrites nothing.
+     pub const fn with_rules(self, rules: Rules) -> Self {
++        let rules = if self.rules.uses_british_english() { rules.british_english() } else { rules };
+         match self.lang {
+             Some(lang) => Self { lang: Some(lang), rules },
+             None => Self::OFF,
+@@ -934,6 +935,8 @@ impl std::str::FromStr for Normalize {
+     fn from_str(s: &str) -> crate::Result<Self> {
+         match s.trim().to_lowercase().as_str() {
+             "none" | "off" => Ok(Self::OFF),
++            "en-gb" | "en_gb" => Ok(Self::for_lang(Lang::En).with_rules(Rules::DEFAULT.british_english())),
++            "en-us" | "en_us" => Ok(Self::for_lang(Lang::En)),
+             other => other.parse().map(Self::for_lang),
+         }
+     }
+@@ -1288,7 +1291,8 @@ fn is_single_quote(c: char) -> bool {
+ /// claimed, since the email and phone rules read them.
+ pub fn normalize_text(input: &str, lang: Lang, rules: Rules) -> String {
+     let english = (lang == Lang::En)
+-        .then(|| english_reading::rewrite(input, rules.has("numbers"), rules.has("abbreviations")));
++        .then(|| english_reading::rewrite(input, rules.has("numbers"), rules.has("abbreviations"),
++                                          rules.uses_british_english()));
+     let input = english.as_deref().unwrap_or(input);
+     let per = (lang == Lang::Ja && rules.has("numbers")).then(|| japanese_per(input)).flatten();
+     let input = per.as_deref().unwrap_or(input);
+diff --git a/ptts/src/preprocess/rewrite.rs b/ptts/src/preprocess/rewrite.rs
+--- a/ptts/src/preprocess/rewrite.rs
++++ b/ptts/src/preprocess/rewrite.rs
+@@ -65,5 +65,15 @@ const RULES: &[Rule] = &[
+ pub struct Rules(u32);
+ 
+ impl Rules {
++    const BRITISH_ENGLISH: u32 = 1 << 31;
++
++    pub(super) const fn british_english(self) -> Self {
++        Self(self.0 | Self::BRITISH_ENGLISH)
++    }
++
++    pub(super) const fn uses_british_english(self) -> bool {
++        self.0 & Self::BRITISH_ENGLISH != 0
++    }
++
+     /// No rewrites: the character pass alone.
+     pub const NONE: Self = Self(0);
+diff --git a/ptts/src/preprocess/english_reading.rs b/ptts/src/preprocess/english_reading.rs
+--- a/ptts/src/preprocess/english_reading.rs
++++ b/ptts/src/preprocess/english_reading.rs
+@@ -60,7 +60,58 @@ fn word(body: &str) -> Option<&'static str> {
+     }
+ }
+ 
+-pub(super) fn rewrite(input: &str, numbers: bool, words: bool) -> Cow<'_, str> {
++fn british_cardinal(n: u64) -> String {
++    for (scale, name) in [(1_000_000_000, "billion"), (1_000_000, "million"), (1_000, "thousand"), (100, "hundred")] {
++        if n >= scale {
++            let tail = n % scale;
++            let mut head = format!("{} {name}", british_cardinal(n / scale));
++            if tail != 0 {
++                head.push_str(if tail < 100 { " and " } else { " " });
++                head.push_str(&british_cardinal(tail));
++            }
++            return head;
++        }
++    }
++    cardinal(n as u8).into_owned()
++}
++
++fn large_quantity(body: &str, whole: bool, previous: &str, before: &str, next: &str) -> Option<String> {
++    const MIN: u64 = 100;
++    const MAX: u64 = 999_999_999_999;
++    const CURRENCIES: &[&str] = &["pound", "pounds", "dollar", "dollars", "euro", "euros",
++        "pence", "cent", "cents", "gbp", "usd", "eur", "aud", "cad"];
++    const COUNT_CUES: &[&str] = &["about", "exactly", "nearly", "approximately", "over", "under",
++        "are", "were", "has", "have", "contains", "counted"];
++    let is = |set: &[&str], word: &str| set.iter().any(|x| word.eq_ignore_ascii_case(x));
++    if next.starts_with(['\u{a3}', '$', '\u{20ac}', '%']) || is(CURRENCIES, next.trim_end_matches(['.', ',', '!','?'])) {
++        return None;
++    }
++    if !(whole || is(COUNT_CUES, previous)
++        || ((previous.eq_ignore_ascii_case("is") || previous.eq_ignore_ascii_case("was"))
++            && is(&["total", "count"], before))
++        || (previous.is_empty() && !next.is_empty()
++            && next.bytes().all(|b| b.is_ascii_alphabetic() || b".,!?".contains(&b))))
++    {
++        return None;
++    }
++    if body.starts_with('0') || !body.bytes().all(|b| b.is_ascii_digit() || b == b',') {
++        return None;
++    }
++    let value = if body.contains(',') {
++        let mut groups = body.split(',');
++        let first = groups.next()?;
++        if !(1..=3).contains(&first.len()) { return None; }
++        groups.try_fold(first.parse::<u64>().ok()?, |acc, group| {
++            if group.len() != 3 { return None; }
++            acc.checked_mul(1_000)?.checked_add(group.parse().ok()?)
++        })?
++    } else {
++        body.parse().ok()?
++    };
++    (MIN..=MAX).contains(&value).then(|| british_cardinal(value))
++}
++
++pub(super) fn rewrite(input: &str, numbers: bool, words: bool, british: bool) -> Cow<'_, str> {
+     if !numbers && !words {
+         return Cow::Borrowed(input);
+     }
+@@ -81,10 +132,13 @@ pub(super) fn rewrite(input: &str, numbers: bool, words: bool) -> Cow<'_, str> {
+                 && body.bytes().all(|b| b.is_ascii_digit())
+             {
+                 body.parse::<u8>().ok().map(cardinal)
+-            } else if words {
+-                word(body).map(Cow::Borrowed)
+             } else {
+-                None
++                let next = &input[offset + span.len()..];
++                let number = (numbers && british && body.starts_with(|c: char| c.is_ascii_digit()))
++                    .then(|| large_quantity(body, standalone, previous, before,
++                                           next.split_whitespace().next().unwrap_or("")))
++                    .flatten();
++                number.map(Cow::Owned).or_else(|| words.then(|| word(body).map(Cow::Borrowed)).flatten())
+             };
+             if let Some(replacement) = replacement {
+                 let start = offset + token.len() - content.len();
+@@ -117,17 +171,17 @@ mod tests {
+             ("The train is due at 13:25.", "The train is due at thirteen twenty-five."),
+             ("at 18:05", "at eighteen oh five"), ("13:00.", "thirteen hundred."),
+         ] {
+-            assert_eq!(rewrite(input, true, true), expected, "{input}");
++            assert_eq!(rewrite(input, true, true, false), expected, "{input}");
+         }
+     }
+ 
+     #[test]
+     fn replaces_only_reported_words() {
+         assert_eq!(
+-            rewrite("The PIANO, NAIVE QUANDARY. WASHINGTON\timpersonator!", true, true),
++            rewrite("The PIANO, NAIVE QUANDARY. WASHINGTON\timpersonator!", true, true, false),
+             "The piano, NAIVE QUANDARY. Washington\tim-person-ay-tor!",
+         );
+-        assert_eq!(rewrite("\u{201c}MACHINE, quandary\u{201d}", true, true),
++        assert_eq!(rewrite("\u{201c}MACHINE, quandary\u{201d}", true, true, false),
+                    "\u{201c}machine, QUANDARY\u{201d}");
+     }
+ 
+@@ -140,8 +194,8 @@ mod tests {
+             "The ratio at 13:25", "The score was 13:25.", "ID-34", "1-800-123-4567", "at 3:30 PM",
+             "13:25:41", "34 and 35",
+         ] {
+-            assert!(matches!(rewrite(input, true, true), Cow::Borrowed(value) if value == input), "{input}");
++            assert!(matches!(rewrite(input, true, true, true), Cow::Borrowed(value) if value == input), "{input}");
+         }
+-        assert_eq!(rewrite("PIANO 13:25", false, false), "PIANO 13:25");
++        assert_eq!(rewrite("PIANO 13:25", false, false, true), "PIANO 13:25");
+     }
+ }

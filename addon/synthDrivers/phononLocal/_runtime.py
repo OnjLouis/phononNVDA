@@ -10,7 +10,7 @@ import threading
 
 from logHandler import log
 from . import _imports, _language_packs
-from ._voice_languages import MODEL_GROUPS
+from ._voice_languages import LANGUAGES as VOICE_LOCALES, MODEL_GROUPS, normalise
 
 SAMPLE_RATE = 24000
 MAX_INPUT = 4096
@@ -319,7 +319,12 @@ class Engine:
             self._selected_import = None
             if not self._select_import("phonon-draft", draft):
                 raise NativeError("Phonon could not preview the selected voice.")
-        if not self._dll.ptts_set_language(self._handle, language(locale).encode("ascii")):
+        code = language(locale)
+        if code == "en":
+            region = (locale or "").replace("_", "-").lower()
+            if region == "en-gb" or (region == "en" and VOICE_LOCALES.get(normalise(voice)) == "en_GB"):
+                code = "en-gb"
+        if not self._dll.ptts_set_language(self._handle, code.encode("ascii")):
             raise NativeError("Phonon could not select the requested language.")
         failure = []
 

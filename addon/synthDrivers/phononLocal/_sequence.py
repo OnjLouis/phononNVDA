@@ -16,6 +16,8 @@ _HAMZA_ABOVE_ALIF_NAME = "\u0647\u064e\u0645\u0652\u0632\u064e\u0629 \u0641\u064
 _LETTER_PROMPTS = {
     # Some short written names still cause run-ons; use the tested prompt variants.
     "ar": {_HAMZA_ABOVE_ALIF: _HAMZA_ABOVE_ALIF_NAME,
+           "\u0629": "\u062a\u064e\u0627\u0621\u0652 \u0645\u064e\u0631\u0652\u0628\u064f\u0648\u0637\u064e\u0629!",
+           "\u0649": "\u0623\u064e\u0644\u0650\u0641\u0652 \u0645\u064e\u0642\u0652\u0635\u064f\u0648\u0631\u064e\u0629!",
            "\u062f": "\u062f\u064e\u0627\u0644\u0652!", "\u0645": "\u0645\u0650\u064a\u0645\u0652!"},
     "fi": {"b": "be!", "e": "e-kirjain!", "f": "\u00e4ff\u00e4!", "g": "gee?",
            "i": "i-kirjain!", "j": "ji!", "o": "o-kirjain!", "u": "u-kirjain!", "y": "y-kirjain!"},
@@ -135,8 +137,12 @@ def character_prompt(character, locale, *, input_help=False, voice_locale=None):
 
 def isolated_arabic_prompt(text, locale):
     # A typing echo may arrive without an explicit spelling command.
-    if locale == "ar" and text in (_HAMZA_ABOVE_ALIF, "\u0627\u0654"):
-        return _HAMZA_ABOVE_ALIF_NAME
+    if locale != "ar":
+        return None
+    if text == "\u0627\u0654":
+        text = _HAMZA_ABOVE_ALIF
+    if text in (_HAMZA_ABOVE_ALIF, "\u0629", "\u0649"):
+        return _LETTER_PROMPTS["ar"][text]
     return None
 
 

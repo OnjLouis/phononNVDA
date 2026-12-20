@@ -669,7 +669,7 @@ class DriverTests(unittest.TestCase):
         self.assertEqual(FakeEngine.temperatures, [0.3, 0.7])
         self.assertEqual(self.driver.voice, "Freya")
 
-    def test_arabic_hamza_typing_echo_and_spelling_preserve_prose_and_indexes(self):
+    def test_arabic_letter_names_in_typing_echo_and_spelling_preserve_prose_and_indexes(self):
         arabic = Path(self.folder.name) / "models" / "ar"
         (arabic / "voices").mkdir(parents=True)
         (arabic / "voices" / "Asma.safetensors").touch()
@@ -678,16 +678,22 @@ class DriverTests(unittest.TestCase):
         self.driver.refreshLanguagePacks()
         self.driver.voice = "Asma"
         raw, decomposed = "\u0623", "\u0627\u0654"
-        phrase = raw + "\u0633\u062a\u0627\u0630 " + raw
-        expected = "\u0647\u064e\u0645\u0652\u0632\u064e\u0629 \u0641\u064e\u0648\u0652\u0642\u064e \u0627\u0644\u0623\u064e\u0644\u0650\u0641!"
+        taa, alif = "\u0629", "\u0649"
+        phrase = "\u0623\u0633\u062a\u0627\u0630 \u0645\u062f\u0631\u0633\u0629 \u062d\u062a\u0649"
+        hamza_name = "\u0647\u064e\u0645\u0652\u0632\u064e\u0629 \u0641\u064e\u0648\u0652\u0642\u064e \u0627\u0644\u0623\u064e\u0644\u0650\u0641!"
+        taa_name = "\u062a\u064e\u0627\u0621\u0652 \u0645\u064e\u0631\u0652\u0628\u064f\u0648\u0637\u064e\u0629!"
+        alif_name = "\u0623\u064e\u0644\u0650\u0641\u0652 \u0645\u064e\u0642\u0652\u0635\u064f\u0648\u0631\u064e\u0629!"
         self.driver.speak([raw, commands.IndexCommand(1), commands.CharacterModeCommand(True),
                            decomposed, commands.CharacterModeCommand(False), commands.IndexCommand(2),
-                           phrase, commands.IndexCommand(3)])
-        wait_for(lambda: len(self.driver._player.callbacks) == 4)
+                           taa, commands.IndexCommand(3), alif, commands.IndexCommand(4),
+                           commands.CharacterModeCommand(True), taa, commands.IndexCommand(5),
+                           alif, commands.CharacterModeCommand(False), commands.IndexCommand(6),
+                           phrase, commands.IndexCommand(7)])
+        wait_for(lambda: len(self.driver._player.callbacks) == 8)
         self.driver._player.drain()
-        self.assertEqual(FakeEngine.calls, [(expected, "Asma", "ar"), (expected, "Asma", "ar"),
-                                            (phrase, "Asma", "ar")])
-        self.assertEqual([item["index"] for item in notice.items], [1, 2, 3])
+        self.assertEqual(FakeEngine.calls, [(text, "Asma", "ar") for text in
+                         (hamza_name, hamza_name, taa_name, alif_name, taa_name, alif_name, phrase)])
+        self.assertEqual([item["index"] for item in notice.items], list(range(1, 8)))
 
     def test_character_names_do_not_apply_to_a_language_that_failed_to_load(self):
         polish = Path(self.folder.name) / "models" / "pl"

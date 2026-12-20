@@ -544,8 +544,13 @@ class SynthDriver(BaseSynth):
                     if engine is not previous_engine or temperature != previous_temperature:
                         engine.set_temperature(temperature)
                         previous_engine, previous_temperature = engine, temperature
+                    speech_locale = target_locale
+                    if target_locale == "en" and _imports.is_imported(target_voice):
+                        info = self._voices.get(target_voice)
+                        if info and info.language == "en_GB":
+                            speech_locale = info.language
                     engine.speak(expand_control_abbreviation(spoken, target_locale),
-                                 target_voice, target_locale, epoch, consume)
+                                 target_voice, speech_locale, epoch, consume)
                 if self._current(epoch):
                     tail = processor.finish()
                     if pauses is not None:

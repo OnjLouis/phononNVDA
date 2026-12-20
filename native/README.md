@@ -64,6 +64,14 @@ the model waiting for more text; mid-sentence pauses remain unchanged.
 The backport retains upstream's MIT OR Apache-2.0 terms and the existing
 model, catalogue and C interface.
 
+Apply `ptts-english-reading.patch` last on Windows and after the existing
+normalizer patches on Linux. It adjusts selected English word prompts and
+short announcements of numbers or 24-hour times without changing model
+data, playback or the C API. Run the preprocessor tests before packaging.
+Apply `ptts-british-english.patch` afterward for the `en-gb` normalization
+profile. Ship it with the matching driver; the old engine does not accept
+the regional profile.
+
 Build `ptts-ffi` in release mode with a Rust Windows toolchain. This candidate
 uses Rust 1.98.0's `x86_64-pc-windows-gnullvm` toolchain and LLVM-MinGW, with
 `-C target-cpu=x86-64-v3` and stripped symbols. Remap build paths when compiling
