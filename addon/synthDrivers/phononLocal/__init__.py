@@ -17,7 +17,7 @@ from synthDriverHandler import SynthDriver as BaseSynth, VoiceInfo, synthDoneSpe
 
 from ._audio import PAUSE_LENGTHS, PauseAdjuster, Processor, Treble, boost_pcm, percent, prepare_volume_boost
 from ._runtime import BASE_LANGUAGES, Engine, MODEL, NativeError, SAMPLE_RATE, WINDOWS, available, import_locales, language, language_models
-from ._sequence import character_prompt, events, expand_control_abbreviation, input_help_context, isolated_arabic_prompt, route_fallback
+from ._sequence import character_prompt, events, input_help_context, isolated_arabic_prompt, prepare_text, route_fallback
 from ._tagged import TaggedEngines, resolve_voice
 from . import _imports, _runtime, _settings
 from ._voice_languages import GROUPS, MODEL_GROUPS, normalise
@@ -533,7 +533,7 @@ class SynthDriver(BaseSynth):
                     return feed_audio(data)
 
                 rendered = alternate is not None and tagged.speak(
-                    alternate, expand_control_abbreviation(spoken, target_locale), temperature, epoch, consume)
+                    alternate, prepare_text(spoken, target_locale, kind), temperature, epoch, consume)
                 if not rendered and self._current(epoch):
                     if alternate is not None:
                         target_voice, target_locale = voice, voice_locale
@@ -549,7 +549,7 @@ class SynthDriver(BaseSynth):
                         info = self._voices.get(target_voice)
                         if info and info.language == "en_GB":
                             speech_locale = info.language
-                    engine.speak(expand_control_abbreviation(spoken, target_locale),
+                    engine.speak(prepare_text(spoken, target_locale, kind),
                                  target_voice, speech_locale, epoch, consume)
                 if self._current(epoch):
                     tail = processor.finish()

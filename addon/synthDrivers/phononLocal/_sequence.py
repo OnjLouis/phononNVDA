@@ -5,6 +5,7 @@ import unicodedata
 
 from speech.commands import BreakCommand, CharacterModeCommand, EndUtteranceCommand, IndexCommand, PitchCommand, LangChangeCommand
 from ._key_names import key_name
+from . import _polish_numbers
 from ._runtime import MAX_INPUT
 
 
@@ -173,7 +174,11 @@ def chunks(text, limit=MAX_INPUT):
         yield text
 
 
-def expand_control_abbreviation(text, locale):
+def prepare_text(text, locale, kind):
+    if locale == "pl" and kind in ("text", "primary", "fallback"):
+        expanded = _polish_numbers.expand(text)
+        # Keep the original chunk and its playback indexes if expansion would exceed the limit.
+        return expanded if len(expanded) <= MAX_INPUT else text
     if locale != "en":
         return text
     return _CONTROL_ABBREVIATION.sub(rf"\g<1>{_CONTROL_NAME}\g<2>", text)
