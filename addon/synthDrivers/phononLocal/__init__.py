@@ -92,7 +92,8 @@ class SynthDriver(BaseSynth):
                                 availableInSettingsRing=True, defaultVal=False),) if WINDOWS else ()),
         DriverSetting("voiceVariation", "Voice variatio&n", availableInSettingsRing=True, defaultVal="default"),
         DriverSetting("treble", "Treble ga&in", availableInSettingsRing=True, defaultVal="0", displayName="Treble"),
-        BooleanDriverSetting("polishSentenceStarts", "Pełne początki polskich zdań",
+        # Zachowaj klucz zapisany w profilach z pierwszą wersją opcji.
+        BooleanDriverSetting("polishSentenceStarts", "Ochrona początku wypowiedzi",
                              availableInSettingsRing=True, defaultVal=False),
     )
     supportedCommands = {IndexCommand, PitchCommand, BreakCommand, CharacterModeCommand, LangChangeCommand}
@@ -443,7 +444,7 @@ class SynthDriver(BaseSynth):
         if not self._current(epoch):
             return
         (voice, rate, pitch, volume, boost, volume_boost, pause_length, voice_variation,
-         levels, polish_starts, _) = settings
+         levels, protect_starts, _) = settings
         previous_engine = None
         previous_temperature = None
         reading_temperature = VOICE_VARIATIONS[voice_variation][1]
@@ -542,8 +543,10 @@ class SynthDriver(BaseSynth):
                         data = pauses.process(data)
                     return feed_audio(data)
 
+                protect = protect_starts and volume > 0 and kind in ("text", "primary", "fallback") and prompt is None
                 rendered = alternate is not None and tagged.speak(
-                    alternate, expand_control_abbreviation(spoken, target_locale), temperature, epoch, consume)
+                    alternate, expand_control_abbreviation(spoken, target_locale), temperature, epoch, consume,
+                    protect=protect)
                 if not rendered and self._current(epoch):
                     if alternate is not None:
                         target_voice, target_locale = voice, voice_locale
@@ -560,11 +563,7 @@ class SynthDriver(BaseSynth):
                         if info and info.language == "en_GB":
                             speech_locale = info.language
                     spoken = expand_control_abbreviation(spoken, target_locale)
-                    if (polish_starts and volume and speech_locale == "pl" and kind in ("text", "primary")
-                            and _onsets.eligible(spoken)):
-                        _onsets.speak(engine, spoken, target_voice, speech_locale, epoch, consume)
-                    else:
-                        engine.speak(spoken, target_voice, speech_locale, epoch, consume)
+                    _onsets.speak(engine, spoken, target_voice, speech_locale, epoch, consume, protect=protect)
                 if self._current(epoch):
                     tail = processor.finish()
                     if pauses is not None:

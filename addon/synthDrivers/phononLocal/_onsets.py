@@ -1,13 +1,25 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Opcjonalny kontekst akustyczny przed polskim zdaniem."""
+"""Opcjonalna ochrona początku wypowiedzi w osobnych modelach językowych."""
 from array import array
 import ctypes
-import re
 
-from ._runtime import MAX_INPUT, SAMPLE_RATE, NativeError
+from ._runtime import MAX_INPUT, SAMPLE_RATE, NativeError, language
 
 
-_PREFIX = "Uwaga. "
+# Wprowadzenia są danymi dla danego modelu, nie etykietami do tłumaczenia.
+_PREFIXES = {
+    "ar": "تنبيه. ",
+    "fi": "Huomio. ",
+    "hi": "ध्यान दें। ",
+    "it": "Avviso. ",
+    "ja": "お知らせ。 ",
+    "ko": "안내. ",
+    "nl": "Luister. ",
+    "no": "Varsel. ",
+    "pl": "Uwaga. ",
+    "sv": "Varning. ",
+}
+_ENDINGS = (".", "!", "?", "。", "！", "？", "؟", "।", "॥")
 _MS = SAMPLE_RATE // 1000
 _FRAME = 5 * _MS
 _MARGIN = 120 * _MS
@@ -15,11 +27,26 @@ _LIMIT = 1350 * _MS
 _QUIET_ENERGY = _FRAME * 0.0025 ** 2  # RMS około -52 dBFS
 
 
-def eligible(text):
-    # Nie opóźniaj literowania, liczb, krótkich etykiet ani fragmentów poleceń.
-    return (20 <= len(text) <= MAX_INPUT - len(_PREFIX)
-            and text.rstrip().endswith((".", "!", "?"))
-            and len(re.findall(r"[^\W\d_]+", text)) >= 3)
+def eligible(text, locale="pl"):
+    code = language(locale)
+    prefix = _PREFIXES.get(code)
+    if not prefix or len(text) + len(prefix) > MAX_INPUT:
+        return False
+    sentence = text.strip().rstrip('"\u201d\u2019\u00bb\u300d\u300f')
+    if not sentence.endswith(_ENDINGS):
+        return False
+    # NVDA może przekazać literowany ciąg jako pojedyncze znaki rozdzielone spacjami.
+    # Nie dziel słowa przy każdym znaku łączącym np. w hindi.
+    lengths = [sum(c.isalpha() for c in word) for word in sentence.split()]
+    if not any(n >= 2 for n in lengths):
+        return False
+    # Japoński nie wymaga spacji, a sylaby hangul są pojedynczymi znakami.
+    if code == "ja":
+        return sum(c.isalpha() and ("\u3041" <= c <= "\u30ff" or "\u3400" <= c <= "\u9fff")
+                   for c in sentence) >= 8
+    if code == "ko":
+        return sum("\uac00" <= c <= "\ud7a3" for c in sentence) >= 8
+    return len(sentence) >= (20 if code == "pl" else 18) and sum(n > 0 for n in lengths) >= 3
 
 
 class _Start:
@@ -67,10 +94,12 @@ class _Start:
         return self.position <= _LIMIT
 
 
-def speak(engine, text, voice, locale, cancel, sink):
+def speak(engine, text, voice, locale, cancel, sink, *, protect=True):
+    if not protect or not eligible(text, locale):
+        return engine.speak(text, voice, locale, cancel, sink)
     start = _Start(sink)
     try:
-        engine.speak(_PREFIX + text, voice, locale, cancel, start)
+        engine.speak(_PREFIXES[language(locale)] + text, voice, locale, cancel, start)
     except NativeError:
         if start.started:
             raise

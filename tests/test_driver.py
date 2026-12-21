@@ -211,8 +211,63 @@ class AudioRateTests(unittest.TestCase):
         self.assertEqual(adjust.process(pause) + adjust.finish(), pause)
 
 
-class PolishOnsetTests(unittest.TestCase):
+class OnsetTests(unittest.TestCase):
     phrase = "Jutro po południu wyjrzy słońce."
+
+    def test_context_is_selected_by_the_spoken_language(self):
+        examples = (
+            ("ar", "تنبيه.", "هل تسمع هذا الصوت بوضوح؟"),
+            ("fi_FI", "Huomio.", "Kuuletko tuon äänen?"),
+            ("hi-IN", "ध्यान दें।", "मेरे पास एक नई किताब है।"),
+            ("it", "Avviso.", "Senti questo suono?"),
+            ("ja_JP", "お知らせ。", "庭に花が咲いています。"),
+            ("ko", "안내.", "지금 저 소리가 들리시나요?"),
+            ("nl", "Luister.", "Naast het station is een park."),
+            ("nb-NO", "Varsel.", "Nå går toget fra stasjonen."),
+            ("pl_PL", "Uwaga.", self.phrase),
+            ("sv", "Varning.", "Nu lämnar tåget stationen."),
+        )
+        for locale, prefix, text in examples:
+            with self.subTest(locale=locale):
+                calls = []
+
+                def render(phrase, voice, lang, cancel, sink):
+                    calls.append((phrase, voice, lang))
+
+                driver_module._onsets.speak(types.SimpleNamespace(speak=render), text, "test",
+                                            locale, threading.Event(), lambda p, n: True)
+                self.assertEqual(calls, [(prefix + " " + text, "test", locale), (text, "test", locale)])
+
+    def test_bundled_models_and_unknown_languages_never_get_a_prefix(self):
+        for locale in ("en", "en_GB", "fr_FR", "es", "de", "pt_BR", "xx", None):
+            self.assertFalse(driver_module._onsets.eligible(self.phrase, locale))
+
+    def test_short_labels_digits_and_spelling_stay_unmodified(self):
+        for locale, text in (("ja", "メニュー。"), ("ja", "１２３４５６７８９０。"),
+                             ("ko", "메뉴입니다."), ("hi", "१२३४५६७८९०१२३४५६७८९०।"),
+                             ("it", "a b c d e f g h i j k ."), ("ar", "أهلا؟")):
+            self.assertFalse(driver_module._onsets.eligible(text, locale))
+
+    def test_spelled_sentences_do_not_trigger_protection(self):
+        for locale, text in (("ja", "この音が聞こえますか？"), ("ko", "서울에는눈이내립니다.")):
+            self.assertTrue(driver_module._onsets.eligible(text, locale))
+            sequence = [commands.CharacterModeCommand(True), text, commands.CharacterModeCommand(False)]
+            for kind, fragment in driver_module.events(sequence, 50):
+                if kind == "text":
+                    self.assertFalse(driver_module._onsets.eligible(fragment, locale))
+
+    def test_japanese_and_full_width_punctuation(self):
+        for ending in ("。", "！", "？", "。」"):
+            self.assertTrue(driver_module._onsets.eligible("この音が聞こえますか" + ending, "ja"))
+        self.assertFalse(driver_module._onsets.eligible("この音が聞こえますか", "ja"))
+
+    def test_length_limit_uses_the_local_lead_in(self):
+        onsets = driver_module._onsets
+        for locale, prefix, phrase in (("hi", "ध्यान दें। ", "मेरे पास एक नई किताब है।"),
+                                       ("ko", "안내. ", "지금 저 소리가 들리시나요?")):
+            text = phrase[0] * (onsets.MAX_INPUT - len(prefix) - len(phrase)) + phrase
+            self.assertTrue(onsets.eligible(text, locale))
+            self.assertFalse(onsets.eligible(phrase[0] + text, locale))
 
     def test_only_complete_sentences_with_room_for_context(self):
         onsets = driver_module._onsets
@@ -534,7 +589,7 @@ class DriverTests(unittest.TestCase):
         pcm = struct.pack("<hh", 2000, -2000) * 4
         sequence = [commands.LangChangeCommand(lang="ar"), "test"]
         with patch.object(Processor, "process", return_value=pcm), patch.object(
-                driver_module.TaggedEngines, "speak", side_effect=lambda *args: args[-1](None, 8)) as tagged:
+                driver_module.TaggedEngines, "speak", side_effect=lambda *args, **kw: args[-1](None, 8)) as tagged:
             self.driver.speak(sequence)
             wait_for(lambda: len(self.driver._player.callbacks) == 1)
             tagged.side_effect = None
@@ -558,8 +613,10 @@ class DriverTests(unittest.TestCase):
             self.driver._player.drain()
             self.assertEqual(notice.items[-1]["index"], 7)
 
-    def test_polish_sentence_starts_are_opt_in_and_skip_navigation(self):
+    def test_onset_protection_is_opt_in_and_skips_navigation(self):
         setting = next(s for s in self.driver.supportedSettings if s and s.id == "polishSentenceStarts")
+        self.assertEqual(setting.label, "Ochrona początku wypowiedzi")
+        self.assertTrue(setting.availableInSettingsRing)
         self.assertFalse(setting.defaultVal)
         self.assertFalse(self.driver.polishSentenceStarts)
         polish = Path(self.folder.name) / "models" / "pl"
@@ -568,7 +625,7 @@ class DriverTests(unittest.TestCase):
             (polish / name).touch()
         self.driver.refreshLanguagePacks()
         self.driver.voice = "Karolina"
-        phrase = PolishOnsetTests.phrase
+        phrase = OnsetTests.phrase
         self.driver.speak([phrase])
         self.driver.polishSentenceStarts = True
         self.driver.speak(["40", commands.IndexCommand(3), "Menu", commands.IndexCommand(4),
@@ -584,6 +641,20 @@ class DriverTests(unittest.TestCase):
         self.assertEqual([x["index"] for x in notice.items], [3, 4, 5])
         self.assertEqual([x[0] for x in FakeEngine.calls], [
             phrase, "40", "Menu", "jot!", "Uwaga. " + phrase, phrase, phrase, "Another sentence in English.",
+        ])
+
+    def test_protection_uses_the_actual_fallback_model(self):
+        self._arabic_pack()
+        self.driver._fallbackVoice = "Asma"
+        self.driver.polishSentenceStarts = True
+        phrase = "هل تسمع هذا الصوت بوضوح؟"
+        self.driver.speak([phrase, commands.IndexCommand(3), "Another sentence in English."])
+        wait_for(lambda: len(self.driver._player.callbacks) == 2)
+        self.driver._player.drain()
+        self.assertEqual([x["index"] for x in notice.items], [3])
+        self.assertEqual(FakeEngine.calls, [
+            ("تنبيه. " + phrase, "Asma", "ar"), (phrase, "Asma", "ar"),
+            ("Another sentence in English.", "Freya", "en"),
         ])
 
     def test_startup_cleanup_follows_trim_setting_and_explicit_breaks(self):
