@@ -17,7 +17,7 @@ from synthDriverHandler import SynthDriver as BaseSynth, VoiceInfo, synthDoneSpe
 
 from ._audio import PAUSE_LENGTHS, PauseAdjuster, Processor, Treble, boost_pcm, percent, prepare_volume_boost
 from ._runtime import BASE_LANGUAGES, Engine, MODEL, NativeError, SAMPLE_RATE, WINDOWS, available, import_locales, language, language_models
-from ._sequence import character_prompt, events, expand_control_abbreviation, input_help_context, isolated_arabic_prompt, route_fallback
+from ._sequence import character_prompt, events, expand_control_abbreviation, input_help_context, route_fallback, short_prompt
 from ._tagged import TaggedEngines, resolve_voice
 from . import _imports, _runtime, _settings
 from ._voice_languages import GROUPS, MODEL_GROUPS, normalise
@@ -456,6 +456,9 @@ class SynthDriver(BaseSynth):
             return self._feed(epoch, boost_pcm(data) if volume_boost else data)
 
         for kind, value in prepared:
+            partial = kind in ("primaryPart", "fallbackPart")
+            if partial:
+                kind = kind.removesuffix("Part")
             if not self._current(epoch):
                 return
             if kind == "pitch":
@@ -510,12 +513,15 @@ class SynthDriver(BaseSynth):
                     return
                 text, prefix, key = value if kind == "shortcut" else (value, "", value)
                 prompt = None
+                if kind == "character":
+                    prompt = short_prompt(key, target_locale, target_voice, spelling=True)
                 if kind in ("character", "key", "shortcut"):
                     info = self._voices.get(target_voice)
-                    prompt = character_prompt(key, target_locale, input_help=kind in ("key", "shortcut"),
-                                              voice_locale=info.language if info else None)
-                else:
-                    prompt = isolated_arabic_prompt(text, target_locale)
+                    prompt = prompt or character_prompt(
+                        key, target_locale, input_help=kind in ("key", "shortcut"),
+                        voice_locale=info.language if info else None)
+                elif not partial:
+                    prompt = short_prompt(text, target_locale, alternate[1] if alternate else target_voice)
                 spoken = prefix + prompt if prompt is not None else text
                 # Keep named spellings predictable, without changing variation for prose.
                 temperature = VOICE_VARIATIONS["default"][1] if prompt is not None else reading_temperature
@@ -537,6 +543,10 @@ class SynthDriver(BaseSynth):
                 if not rendered and self._current(epoch):
                     if alternate is not None:
                         target_voice, target_locale = voice, voice_locale
+                        # Recompute the prompt in the voice that will actually speak.
+                        prompt = short_prompt(text, target_locale, target_voice)
+                        spoken = prompt if prompt is not None else text
+                        temperature = VOICE_VARIATIONS["default"][1] if prompt is not None else reading_temperature
                         treble = treble_for(voice)
                         engine = engine_for(primary_model, voice_locale)
                     if not self._current(epoch):

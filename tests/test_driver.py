@@ -664,10 +664,102 @@ class DriverTests(unittest.TestCase):
         wait_for(lambda: len(self.driver._player.callbacks) == 4)
         self.driver._player.drain()
         self.assertEqual(FakeEngine.calls, [("'\u0105?", "Karolina", "pl"), ("e\u0144!!", "Karolina", "pl"),
-            ("i!", "Karolina", "pl"), ("e z ogonkiem!", "Karolina", "pl"), ("i mam \u0105", "Karolina", "pl"), ("i", "Karolina", "pl")])
+            ("i!", "Karolina", "pl"), ("e z ogonkiem!", "Karolina", "pl"), ("i mam \u0105", "Karolina", "pl"), ("i!", "Karolina", "pl")])
         self.assertEqual([item["index"] for item in notice.items], [2, 3, 4])
-        self.assertEqual(FakeEngine.temperatures, [0.3, 0.7])
+        self.assertEqual(FakeEngine.temperatures, [0.3, 0.7, 0.3])
         self.assertEqual(self.driver.voice, "Freya")
+
+    def test_isolated_polish_tokens_leave_prose_and_shortcuts_alone(self):
+        model = Path(self.folder.name) / "models" / "pl"
+        (model / "voices").mkdir(parents=True)
+        (model / "voices" / "Karolina.safetensors").touch()
+        for name in ("config.json", "tokenizer.json", "model.q8.gguf"):
+            (model / name).touch()
+        self.driver.refreshLanguagePacks()
+        self.driver.voice = "Karolina"
+        self.driver.voiceVariation = "more"
+        self.driver.speak(["a", commands.IndexCommand(1), "spacja", commands.IndexCommand(2),
+                           "e", commands.IndexCommand(3), "do", commands.IndexCommand(4),
+                           "a na to", commands.IndexCommand(5), "na", "to", commands.IndexCommand(6)])
+        with patch.object(input_manager, "isInputHelpActive", True):
+            self.driver.speak(["shift+a", commands.IndexCommand(7)])
+        wait_for(lambda: len(self.driver._player.callbacks) == 9)
+        self.driver._player.drain()
+        self.assertEqual([x[0] for x in FakeEngine.calls],
+                         ["a!!", "spacja", "e!!", "do!", "a na to", "na to", "shift plus a!!"])
+        self.assertEqual([x["index"] for x in notice.items], list(range(1, 8)))
+        self.assertEqual(FakeEngine.temperatures, [0.3, 0.7, 0.3, 0.7, 0.3])
+
+    def test_isolated_prompts_use_the_final_voice_including_failed_language_switches(self):
+        self._arabic_pack()
+        self.driver.voice = "Freya"
+        self.driver.voiceVariation = "more"
+        self.driver.setTaggedVoices({"ar": "Asma"})
+        with patch.object(driver_module.TaggedEngines, "speak", return_value=False) as tagged:
+            self.driver.speak([commands.LangChangeCommand(lang="ar"), "0", commands.IndexCommand(6)])
+            wait_for(lambda: bool(self.driver._player.callbacks))
+        self.assertEqual(tagged.call_args.args[1:3], ("\u0635\u0641\u0631!", 0.3))
+        self.assertEqual(FakeEngine.calls, [("0", "Freya", "en")])
+        self.assertEqual(FakeEngine.temperatures, [0.7])
+
+    def test_short_prompts_are_language_and_voice_specific(self):
+        from synthDrivers.phononLocal._sequence import short_prompt
+
+        for locale, voice, text, expected in (
+            ("no", "Kjetil", "i", "i!!"), ("no", "Marte", "0", "null!"),
+            ("pl", "Karolina", "po", "po,!"), ("pl", "Karolina", "i", "i!"),
+            ("fi", "Sami", "i", "i-kirjain!"), ("nl", "Eva", "o", "oo!"),
+            ("ko", "Jinwoo", "\u3134", "\ub2c8\uc740!"),
+            ("hi", "Aditya", "\u0914\u0930", "\u0914\u0930!"),
+            ("ja", "Haruka", "\u3042", "\u3042!"),
+            ("pl", "Micha\u0142", "to", "to!!"), ("sv", "Lovisa", "p\u00e5", "p\u00e5!"),
+        ):
+            with self.subTest(locale=locale, voice=voice, text=text):
+                self.assertEqual(short_prompt(text, locale, voice), expected)
+                for phrase in (text + " abc", "abc " + text, text + ".", text + "!", text + "/a"):
+                    self.assertIsNone(short_prompt(phrase, locale, voice))
+        for locale in ("en", "de", "fr", "es", "pt", "xx"):
+            for text in ("a", "O", "r", "0", "7", "na", "to"):
+                self.assertIsNone(short_prompt(text, locale, "Freya"))
+        self.assertIsNone(short_prompt("to", "pl", "Karolina"))
+        self.assertIsNone(short_prompt("TO", "pl", "Micha\u0142"))
+        self.assertIsNone(short_prompt("r", "ja", "Kenji"))
+        self.assertIsNone(short_prompt("70", "no", "Hanne"))
+        self.assertIsNone(short_prompt("7.", "no", "Hanne"))
+
+    def test_imported_polish_echo_is_independent_of_stock_voice_prompts(self):
+        from synthDrivers.phononLocal._sequence import short_prompt
+
+        voice = "imported-" + "a" * 32
+        for key, expected in (("a", "a!!"), ("E", "e!!"), ("i", "i!"), ("na", "na!"), ("Na", "na!"),
+                              ("R", "er!"), ("n", "en,!"), ("t", "te!!!")):
+            self.assertEqual(short_prompt(key, "pl", voice), expected)
+        for key in ("NA", "po", "to", "na to", "na.", "a.txt", "a@b", "A R", "123", "n!"):
+            self.assertIsNone(short_prompt(key, "pl", voice))
+        for locale in ("no", "sv", "hi", "ja", "en"):
+            self.assertIsNone(short_prompt("a", locale, voice))
+
+    def test_short_prompts_do_not_rewrite_fragments_in_mixed_scripts(self):
+        self._arabic_pack()
+        self.driver.voice = "Freya"
+        self.driver._fallbackVoice = "Asma"
+        self.driver.speak(["x\u062fy", commands.IndexCommand(1), "\u062f", commands.IndexCommand(2)])
+        wait_for(lambda: len(self.driver._player.callbacks) == 3)
+        self.driver._player.drain()
+        self.assertEqual([x[0] for x in FakeEngine.calls], ["x", "\u062f", "y", "\u062f\u064e\u0627\u0644\u0652!"])
+        self.assertEqual([x["index"] for x in notice.items], [1, 2])
+
+    def test_voice_overrides_do_not_change_shortcut_names(self):
+        from synthDrivers.phononLocal._sequence import short_prompt
+
+        self.assertEqual(short_prompt("0", "ja", "Takumi", spelling=True), "\u30bc\u30ed!!")
+        self.assertIsNone(short_prompt("0", "ja", "Takumi"))
+        self.assertIsNone(short_prompt("0", "ja", "Yui", spelling=True))
+        self.assertEqual(short_prompt("p\u00e5", "sv", "Fredrik"), "p\u00e5!!")
+        self.assertIsNone(short_prompt("p\u00e5", "sv", "Saga"))
+        self.assertIsNone(short_prompt("p\u00e5", "sv", "Fredrik", spelling=True))
+        self.assertEqual(short_prompt("T", "sv", "Maja", spelling=True), "te!!")
+        self.assertEqual(driver_module.character_prompt("T", "sv", input_help=True), "te!")
 
     def test_arabic_letter_names_in_typing_echo_and_spelling_preserve_prose_and_indexes(self):
         arabic = Path(self.folder.name) / "models" / "ar"
