@@ -5,6 +5,17 @@ for English, French, German, Spanish and Portuguese. The model and voices are
 included, with no first-use download required. Ten more languages are
 available as optional downloads and work offline once installed.
 
+## App support and voice requests
+
+Think of this app as the shopkeeper and Gradium as the maker. We make
+Gradium's voices available on this platform and help when they don't work
+here. Gradium makes the speech models and decides what to add to them.
+
+- Report problems with installation, downloads, accessibility, voice imports,
+  or playback in [this app's GitHub issues](https://github.com/OnjLouis/phononNVDA/issues).
+- Request new voices, languages, or expressive and emotional speaking styles
+  through [Gradium's Phonon feedback form](https://gradium.ai/feedback?product=on-device-tts&type=improvement).
+
 ## Changelog
 
 ### 2.0.12 (Windows)
