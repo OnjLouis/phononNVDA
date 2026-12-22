@@ -737,6 +737,24 @@ class DriverTests(unittest.TestCase):
         self.assertEqual(tagged.call_args.args[1], "czterdzieści")
         self.assertEqual(FakeEngine.calls[-1], ("40", "Freya", "en"))
 
+    def test_polish_list_counts_and_icon_positions_preserve_indexes(self):
+        polish = Path(self.folder.name) / "models" / "pl"
+        (polish / "voices").mkdir(parents=True)
+        for name in ("voices/Karolina.safetensors", "config.json", "tokenizer.json", "model.safetensors"):
+            (polish / name).touch()
+        self.driver.refreshLanguagePacks()
+        self.driver.voice = "Karolina"
+        self.driver.speak(["Pulpit", "lista", "z 63 elementami", commands.IndexCommand(1),
+                           "z 63 elementami", commands.IndexCommand(2),
+                           "Folder 2", "12 z 63", commands.IndexCommand(3),
+                           "REAPER x64", "31 z 63", commands.IndexCommand(4)])
+        wait_for(lambda: len(self.driver._player.callbacks) == 5)
+        self.driver._player.drain()
+        self.assertEqual([x[0] for x in FakeEngine.calls], [
+            "Pulpit lista z sześćdziesięcioma trzema elementami", "z sześćdziesięcioma trzema elementami",
+            "Folder dwa, dwanaście z-sześćdziesiąt trzy", "REAPER x64, trzydzieści jeden z-sześćdziesiąt trzy"])
+        self.assertEqual([item["index"] for item in notice.items], [1, 2, 3, 4])
+
     def test_polish_normalization_skips_keys_and_oversize_expansions(self):
         for kind in ("key", "character", "shortcut"):
             self.assertEqual(driver_module.prepare_text("40", "pl", kind), "40")

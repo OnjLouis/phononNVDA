@@ -65,6 +65,61 @@ class PolishNumbersTests(unittest.TestCase):
             "40. urodziny": "czterdzieste urodziny", "40. zawodnik": "czterdziesty zawodnik",
         })
 
+    def test_list_positions_and_counts(self):
+        self.check({
+            "1 z 1": "jeden z jeden",
+            "2 z 5": "dwa z pięć",
+            "2 z 6": "dwa z-sześć",
+            "3 z 16": "trzy z-szesnaście",
+            "31 z 53": "trzydzieści jeden z pięćdziesiąt trzy",
+            "3 z 63": "trzy z-sześćdziesiąt trzy",
+            "31 z 63": "trzydzieści jeden z-sześćdziesiąt trzy",
+            "63 z 63": "sześćdziesiąt trzy z-sześćdziesiąt trzy",
+            "1 z 100": "jeden z sto",
+            "3 z 101": "trzy z sto jeden",
+            "30 z 201": "trzydzieści z dwieście jeden",
+            "2 z 121": "dwa z sto dwadzieścia jeden",
+            "22 z 337": "dwadzieścia dwa z trzysta trzydzieści siedem",
+            "Kosz  3\u00a0z  63.": "Kosz, trzy z-sześćdziesiąt trzy.",
+            "Folder 2 12 z 63": "Folder dwa, dwanaście z-sześćdziesiąt trzy",
+            "Windows 11 skrót 22 z 63": "Windows jedenaście skrót, dwadzieścia dwa z-sześćdziesiąt trzy",
+            "Program 2.0.13 skrót 31 z 63": "Program 2.0.13 skrót, trzydzieści jeden z-sześćdziesiąt trzy",
+            "REAPER x64 31 z 63": "REAPER x64, trzydzieści jeden z-sześćdziesiąt trzy",
+            "Pulpit lista z 63 elementami": "Pulpit lista z sześćdziesięcioma trzema elementami",
+            "63 elementy": "sześćdziesiąt trzy elementy",
+            "Lista z 2 ikonami": "Lista z dwiema ikonami",
+            "22 ikony": "dwadzieścia dwie ikony",
+            "Lista z 1 elementem": "Lista z jednym elementem",
+            "Pulpit z 1 ikoną": "Pulpit z jedną ikoną",
+            "1 ikona": "jedna ikona", "1 element": "jeden element",
+            "0 elementów": "zero elementów",
+            "Wybrano 3 z 63.": "Wybrano trzy z sześćdziesięciu trzech.",
+            "Zaznaczono 31 z 100": "Zaznaczono trzydzieści jeden ze stu",
+            "Z 20 ikon wybrano 3.": "Z dwudziestu ikon wybrano trzy.",
+        })
+
+    def test_nvda_total_item_count(self):
+        self.check({
+            "z 63 elementami": "z sześćdziesięcioma trzema elementami",
+            "Lista z 65 elementów": "Lista z sześćdziesięciu pięciu elementów",
+            "z 62 elementami": "z sześćdziesięcioma dwoma elementami",
+            "Pulpit lista z 64 elementami": "Pulpit lista z sześćdziesięcioma czterema elementami",
+            "z 12 elementów": "z dwunastu elementów",
+            "Lista z 0 elementów": "Lista z zerem elementów",
+            "z 100 elementów": "ze stu elementów",
+            "Z 101 elementów": "Ze stu jeden elementów",
+            "Pulpit lista z 123 elementami": "Pulpit lista ze stu dwudziestoma trzema elementami",
+            "103 elementy": "sto trzy elementy",
+            "Widok elementów lista 112 elementów": "Widok elementów lista sto dwanaście elementów",
+            "999 elementów": "dziewięćset dziewięćdziesiąt dziewięć elementów",
+        })
+
+    def test_position_must_be_a_complete_plausible_counter(self):
+        examples = ("0 z 0", "7 z 6", "5 z 0", "raport 12 z 2026", "3 z 2026 roku", "01 z 63",
+                    "1 z 063", "3 z 1,5", "1 z 23.04.2026", "3 z 63 MB", "0.3 z 6", "https://a/2 z 63",
+                    "1 z 2 elementów", "12 345 elementów", "1 z 2 ikon")
+        self.check({text: text for text in examples})
+
     def test_dates_with_named_months(self):
         self.check({
             "W sobotę 21 marca 2026 roku na dworcu w Bytomiu zebrała się grupa miłośników radia.":
