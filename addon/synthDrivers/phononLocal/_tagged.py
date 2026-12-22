@@ -9,6 +9,7 @@ import time
 
 from logHandler import log
 
+from . import _onsets
 from ._runtime import NativeError
 
 
@@ -25,6 +26,7 @@ class _Request:
     text: str
     temperature: float
     epoch: threading.Event
+    protect: bool = False
     ready: threading.Event = field(default_factory=threading.Event)
     done: threading.Event = field(default_factory=threading.Event)
     abandoned: threading.Event = field(default_factory=threading.Event)
@@ -64,9 +66,9 @@ class TaggedEngines:
         self._thread = threading.Thread(target=self._run, name="Phonon tagged speech", daemon=True)
         self._thread.start()
 
-    def speak(self, target, text, temperature, epoch, sink):
+    def speak(self, target, text, temperature, epoch, sink, *, protect=False):
         model, voice, locale = target
-        job = _Request(model, locale, voice, text, temperature, epoch)
+        job = _Request(model, locale, voice, text, temperature, epoch, protect=protect)
         with self._condition:
             if self._closed or epoch.is_set():
                 return False
@@ -168,7 +170,7 @@ class TaggedEngines:
                     if not job.is_set():
                         eng = models[job.model]
                         eng.set_temperature(job.temperature)
-                        eng.speak(job.text, job.voice, job.locale, job, job.feed)
+                        _onsets.speak(eng, job.text, job.voice, job.locale, job, job.feed, protect=job.protect)
                 except Exception as error:
                     job.error = error
                 finally:

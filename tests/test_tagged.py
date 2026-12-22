@@ -72,6 +72,17 @@ class TaggedTests(unittest.TestCase):
         self.stop_worker()
         self.assertEqual(sum(kind == 'close' for kind, _ in self.audit), 4)
 
+    def test_onset_protection_uses_the_tagged_voice_and_retries_before_output(self):
+        phrase = "Mi piace leggere la sera."
+        output = []
+        for flag in (True, False):
+            self.assertTrue(self.cache.speak(
+                ("italian", "Giulia", "it"), phrase, 0.3, threading.Event(),
+                lambda p, n: output.append(n) or True, protect=flag))
+        self.assertEqual([text for kind, text in self.audit if kind == "speak"],
+                         ["Avviso. " + phrase, phrase, phrase])
+        self.assertEqual(output, [4] * 16)
+
     def test_cancel_cold_open_does_not_wait_or_emit_audio(self):
         epoch = threading.Event()
         output = []

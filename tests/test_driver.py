@@ -211,6 +211,170 @@ class AudioRateTests(unittest.TestCase):
         self.assertEqual(adjust.process(pause) + adjust.finish(), pause)
 
 
+class OnsetTests(unittest.TestCase):
+    phrase = "Jutro po południu wyjrzy słońce."
+
+    def test_context_is_selected_by_the_spoken_language(self):
+        examples = (
+            ("ar", "تنبيه.", "هل تسمع هذا الصوت بوضوح؟"),
+            ("fi_FI", "Huomio.", "Kuuletko tuon äänen?"),
+            ("hi-IN", "ध्यान दें।", "मेरे पास एक नई किताब है।"),
+            ("it", "Avviso.", "Senti questo suono?"),
+            ("ja_JP", "お知らせ。", "庭に花が咲いています。"),
+            ("ko", "안내.", "지금 저 소리가 들리시나요?"),
+            ("nl", "Luister.", "Naast het station is een park."),
+            ("nb-NO", "Varsel.", "Nå går toget fra stasjonen."),
+            ("pl_PL", "Uwaga.", self.phrase),
+            ("sv", "Varning.", "Nu lämnar tåget stationen."),
+        )
+        for locale, prefix, text in examples:
+            with self.subTest(locale=locale):
+                calls = []
+
+                def render(phrase, voice, lang, cancel, sink):
+                    calls.append((phrase, voice, lang))
+
+                driver_module._onsets.speak(types.SimpleNamespace(speak=render), text, "test",
+                                            locale, threading.Event(), lambda p, n: True)
+                self.assertEqual(calls, [(prefix + " " + text, "test", locale), (text, "test", locale)])
+
+    def test_bundled_models_and_unknown_languages_never_get_a_prefix(self):
+        for locale in ("en", "en_GB", "fr_FR", "es", "de", "pt_BR", "xx", None):
+            self.assertFalse(driver_module._onsets.eligible(self.phrase, locale))
+
+    def test_short_labels_digits_and_spelling_stay_unmodified(self):
+        for locale, text in (("ja", "メニュー。"), ("ja", "１２３４５６７８９０。"),
+                             ("ko", "메뉴입니다."), ("hi", "१२३४५६७८९०१२३४५६७८९०।"),
+                             ("it", "a b c d e f g h i j k ."), ("ar", "أهلا؟")):
+            self.assertFalse(driver_module._onsets.eligible(text, locale))
+
+    def test_spelled_sentences_do_not_trigger_protection(self):
+        for locale, text in (("ja", "この音が聞こえますか？"), ("ko", "서울에는눈이내립니다.")):
+            self.assertTrue(driver_module._onsets.eligible(text, locale))
+            sequence = [commands.CharacterModeCommand(True), text, commands.CharacterModeCommand(False)]
+            for kind, fragment in driver_module.events(sequence, 50):
+                if kind == "text":
+                    self.assertFalse(driver_module._onsets.eligible(fragment, locale))
+
+    def test_japanese_and_full_width_punctuation(self):
+        for ending in ("。", "！", "？", "。」"):
+            self.assertTrue(driver_module._onsets.eligible("この音が聞こえますか" + ending, "ja"))
+        self.assertFalse(driver_module._onsets.eligible("この音が聞こえますか", "ja"))
+
+    def test_length_limit_uses_the_local_lead_in(self):
+        onsets = driver_module._onsets
+        for locale, prefix, phrase in (("hi", "ध्यान दें। ", "मेरे पास एक नई किताब है।"),
+                                       ("ko", "안내. ", "지금 저 소리가 들리시나요?")):
+            text = phrase[0] * (onsets.MAX_INPUT - len(prefix) - len(phrase)) + phrase
+            self.assertTrue(onsets.eligible(text, locale))
+            self.assertFalse(onsets.eligible(phrase[0] + text, locale))
+
+    def test_only_complete_sentences_with_room_for_context(self):
+        onsets = driver_module._onsets
+        self.assertTrue(onsets.eligible(self.phrase))
+        for text in ("", "40", "40.", "OK", "j", "Jutro rano.", "Jutro po południu wyjrzy słońce",
+                     "0 1 2 3 4 5 6 7 8 9 10.", "A " * 2047 + "B."):
+            self.assertFalse(onsets.eligible(text), text[:20])
+
+    def test_stream_keeps_the_quiet_onset_across_native_block_sizes(self):
+        onsets = driver_module._onsets
+        context = [0.25] * 12000 + [0.0] * 9600
+        quiet = [0.001] * 720
+        speech = quiet + [0.125] * 17000
+        for step in (131, 1920, 24000, 48000):
+            output = []
+
+            def receive(pcm, count):
+                output.extend(pcm[:count])
+                return True
+
+            gate = onsets._Start(receive)
+            samples = context + speech
+            for i in range(0, len(samples), step):
+                part = samples[i:i + step]
+                block = (ctypes.c_float * len(part))(*part)
+                self.assertTrue(gate(block, len(part)))
+                if i + len(part) <= len(context):
+                    self.assertFalse(output)
+            self.assertTrue(gate.started)
+            self.assertEqual(len(output), 2880 + 17000)
+            self.assertEqual(output[:2160], [0.0] * 2160)
+            self.assertAlmostEqual(output[2160], 0.001)
+            self.assertEqual(output[2880:], [0.125] * 17000)
+
+    def test_allow_a_long_pause_but_never_search_beyond_the_limit(self):
+        for onset_ms, expected in ((1310, True), (1350, True), (1355, False)):
+            output = []
+            gate = driver_module._onsets._Start(lambda p, n: output.append(n) or True)
+            samples = [0.25] * 12000 + [0.0] * ((onset_ms - 500) * 24) + [0.125] * 120
+            block = (ctypes.c_float * len(samples))(*samples)
+            self.assertEqual(gate(block, len(samples)), expected)
+            self.assertEqual(output, [2880 + 120] if expected else [])
+
+    def test_ambiguous_audio_retries_only_the_original(self):
+        for samples in ([], [0.0] * 30000, [0.15] * 32000,
+                        [0.2] * 4000 + [0.0] * 15000 + [0.12] * 4000,
+                        [0.15] * 12000 + [0.0] * 2000 + [0.1] * 18000):
+            calls, output = [], []
+
+            def render(text, voice, locale, cancel, sink):
+                calls.append(text)
+                part = [0.125] if text == self.phrase else samples
+                sink((ctypes.c_float * len(part))(*part), len(part))
+
+            engine = types.SimpleNamespace(speak=render)
+            driver_module._onsets.speak(engine, self.phrase, "test", "pl", threading.Event(),
+                                        lambda p, n: output.extend(p[:n]))
+            self.assertEqual(calls, ["Uwaga. " + self.phrase, self.phrase])
+            self.assertEqual(output, [0.125])
+
+    def test_native_error_before_output_retries_the_original_once(self):
+        calls = []
+
+        def render(text, voice, locale, cancel, sink):
+            calls.append(text)
+            if text != self.phrase:
+                raise driver_module.NativeError("Błąd przed pierwszym blokiem")
+            return sink((ctypes.c_float * 1)(0.125), 1)
+
+        engine = types.SimpleNamespace(speak=render)
+        output = []
+        driver_module._onsets.speak(engine, self.phrase, "test", "pl", threading.Event(),
+                                    lambda p, n: output.extend(p[:n]))
+        self.assertEqual(calls, ["Uwaga. " + self.phrase, self.phrase])
+        self.assertEqual(output, [0.125])
+
+    def test_native_error_after_output_is_not_replayed(self):
+        calls = []
+
+        def render(text, voice, locale, cancel, sink):
+            calls.append(text)
+            part = [0.25] * 12000 + [0.0] * 9600 + [0.15] * 120
+            sink((ctypes.c_float * len(part))(*part), len(part))
+            raise driver_module.NativeError("Błąd po rozpoczęciu mowy")
+
+        engine = types.SimpleNamespace(speak=render)
+        with self.assertRaises(driver_module.NativeError):
+            driver_module._onsets.speak(engine, self.phrase, "test", "pl", threading.Event(), lambda p, n: True)
+        self.assertEqual(calls, ["Uwaga. " + self.phrase])
+
+    def test_cancellation_and_rejected_output_never_replay(self):
+        for abort in (True, False):
+            calls = []
+
+            def render(text, voice, locale, cancel, sink):
+                calls.append(text)
+                if abort:
+                    cancel.set()
+                    return
+                part = [0.25] * 12000 + [0.0] * 9600 + [0.15] * 120
+                self.assertFalse(sink((ctypes.c_float * len(part))(*part), len(part)))
+
+            engine = types.SimpleNamespace(speak=render)
+            driver_module._onsets.speak(engine, self.phrase, "test", "pl", threading.Event(), lambda p, n: False)
+            self.assertEqual(calls, ["Uwaga. " + self.phrase])
+
+
 class FakeEngine:
     calls = []
     temperatures = []
@@ -425,7 +589,7 @@ class DriverTests(unittest.TestCase):
         pcm = struct.pack("<hh", 2000, -2000) * 4
         sequence = [commands.LangChangeCommand(lang="ar"), "test"]
         with patch.object(Processor, "process", return_value=pcm), patch.object(
-                driver_module.TaggedEngines, "speak", side_effect=lambda *args: args[-1](None, 8)) as tagged:
+                driver_module.TaggedEngines, "speak", side_effect=lambda *args, **kw: args[-1](None, 8)) as tagged:
             self.driver.speak(sequence)
             wait_for(lambda: len(self.driver._player.callbacks) == 1)
             tagged.side_effect = None
@@ -448,6 +612,50 @@ class DriverTests(unittest.TestCase):
             self.assertEqual(self.driver._player.audio[-1], bytes(driver_module.SAMPLE_RATE // 2))
             self.driver._player.drain()
             self.assertEqual(notice.items[-1]["index"], 7)
+
+    def test_onset_protection_is_opt_in_and_skips_navigation(self):
+        setting = next(s for s in self.driver.supportedSettings if s and s.id == "polishSentenceStarts")
+        self.assertEqual(setting.label, "Ochrona początku wypowiedzi")
+        self.assertTrue(setting.availableInSettingsRing)
+        self.assertFalse(setting.defaultVal)
+        self.assertFalse(self.driver.polishSentenceStarts)
+        polish = Path(self.folder.name) / "models" / "pl"
+        (polish / "voices").mkdir(parents=True)
+        for name in ("voices/Karolina.safetensors", "config.json", "tokenizer.json", "model.safetensors"):
+            (polish / name).touch()
+        self.driver.refreshLanguagePacks()
+        self.driver.voice = "Karolina"
+        phrase = OnsetTests.phrase
+        self.driver.speak([phrase])
+        self.driver.polishSentenceStarts = True
+        self.driver.speak(["40", commands.IndexCommand(3), "Menu", commands.IndexCommand(4),
+                           commands.CharacterModeCommand(True), "j", commands.CharacterModeCommand(False),
+                           phrase, commands.IndexCommand(5)])
+        self.driver.volume = 0
+        self.driver.speak([phrase])
+        self.driver.volume = 100
+        self.driver.voice = "Freya"
+        self.driver.speak(["Another sentence in English."])
+        wait_for(lambda: len(self.driver._player.callbacks) == 7)
+        self.driver._player.drain()
+        self.assertEqual([x["index"] for x in notice.items], [3, 4, 5])
+        self.assertEqual([x[0] for x in FakeEngine.calls], [
+            phrase, "40", "Menu", "jot!", "Uwaga. " + phrase, phrase, phrase, "Another sentence in English.",
+        ])
+
+    def test_protection_uses_the_actual_fallback_model(self):
+        self._arabic_pack()
+        self.driver._fallbackVoice = "Asma"
+        self.driver.polishSentenceStarts = True
+        phrase = "هل تسمع هذا الصوت بوضوح؟"
+        self.driver.speak([phrase, commands.IndexCommand(3), "Another sentence in English."])
+        wait_for(lambda: len(self.driver._player.callbacks) == 2)
+        self.driver._player.drain()
+        self.assertEqual([x["index"] for x in notice.items], [3])
+        self.assertEqual(FakeEngine.calls, [
+            ("تنبيه. " + phrase, "Asma", "ar"), (phrase, "Asma", "ar"),
+            ("Another sentence in English.", "Freya", "en"),
+        ])
 
     def test_startup_cleanup_follows_trim_setting_and_explicit_breaks(self):
         for trim, sequence, expected in (

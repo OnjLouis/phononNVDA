@@ -19,7 +19,7 @@ from ._audio import PAUSE_LENGTHS, PauseAdjuster, Processor, Treble, boost_pcm, 
 from ._runtime import BASE_LANGUAGES, Engine, MODEL, NativeError, SAMPLE_RATE, WINDOWS, available, import_locales, language, language_models
 from ._sequence import character_prompt, events, expand_control_abbreviation, input_help_context, isolated_arabic_prompt, route_fallback
 from ._tagged import TaggedEngines, resolve_voice
-from . import _imports, _runtime, _settings
+from . import _imports, _onsets, _runtime, _settings
 from ._voice_languages import GROUPS, MODEL_GROUPS, normalise
 
 GPU_STARTUP_TIMEOUT = 5.0
@@ -92,6 +92,9 @@ class SynthDriver(BaseSynth):
                                 availableInSettingsRing=True, defaultVal=False),) if WINDOWS else ()),
         DriverSetting("voiceVariation", "Voice variatio&n", availableInSettingsRing=True, defaultVal="default"),
         DriverSetting("treble", "Treble ga&in", availableInSettingsRing=True, defaultVal="0", displayName="Treble"),
+        # Zachowaj klucz zapisany w profilach z pierwszą wersją opcji.
+        BooleanDriverSetting("polishSentenceStarts", "Ochrona początku wypowiedzi",
+                             availableInSettingsRing=True, defaultVal=False),
     )
     supportedCommands = {IndexCommand, PitchCommand, BreakCommand, CharacterModeCommand, LangChangeCommand}
     supportedNotifications = {synthIndexReached, synthDoneSpeaking}
@@ -118,6 +121,7 @@ class SynthDriver(BaseSynth):
         self._pauseLength = "default"
         self._smoothSayAll = False
         self._experimentalSayAll = False
+        self._polishSentenceStarts = False
         self._voiceVariation = "default"
         self._trebleByVoice = {}
         self._lock = threading.Lock()
@@ -369,6 +373,12 @@ class SynthDriver(BaseSynth):
     def _set_experimentalSayAll(self, value):
         self._experimentalSayAll = bool(value)
 
+    def _get_polishSentenceStarts(self):
+        return self._polishSentenceStarts
+
+    def _set_polishSentenceStarts(self, value):
+        self._polishSentenceStarts = bool(value)
+
     def _get_availableVoicevariations(self):
         return OrderedDict((mode, StringParameterInfo(mode, label))
                            for mode, (label, _) in VOICE_VARIATIONS.items())
@@ -391,7 +401,7 @@ class SynthDriver(BaseSynth):
                 self._latest_job += 1
                 settings = (self._voice, self._rate, self._pitch, self._volume, self._rateBoost,
                             self._volumeBoost, self._pauseLength, self._voiceVariation, self._trebleByVoice,
-                            self._fallbackVoice)
+                            self._polishSentenceStarts, self._fallbackVoice)
                 self._jobs.put((self._epoch, self._latest_job, settings, prepared))
 
     def cancel(self):
@@ -433,7 +443,8 @@ class SynthDriver(BaseSynth):
                 tagged=None, mappings=None):
         if not self._current(epoch):
             return
-        voice, rate, pitch, volume, boost, volume_boost, pause_length, voice_variation, levels, _ = settings
+        (voice, rate, pitch, volume, boost, volume_boost, pause_length, voice_variation,
+         levels, protect_starts, _) = settings
         previous_engine = None
         previous_temperature = None
         reading_temperature = VOICE_VARIATIONS[voice_variation][1]
@@ -532,8 +543,10 @@ class SynthDriver(BaseSynth):
                         data = pauses.process(data)
                     return feed_audio(data)
 
+                protect = protect_starts and volume > 0 and kind in ("text", "primary", "fallback") and prompt is None
                 rendered = alternate is not None and tagged.speak(
-                    alternate, expand_control_abbreviation(spoken, target_locale), temperature, epoch, consume)
+                    alternate, expand_control_abbreviation(spoken, target_locale), temperature, epoch, consume,
+                    protect=protect)
                 if not rendered and self._current(epoch):
                     if alternate is not None:
                         target_voice, target_locale = voice, voice_locale
@@ -549,8 +562,8 @@ class SynthDriver(BaseSynth):
                         info = self._voices.get(target_voice)
                         if info and info.language == "en_GB":
                             speech_locale = info.language
-                    engine.speak(expand_control_abbreviation(spoken, target_locale),
-                                 target_voice, speech_locale, epoch, consume)
+                    spoken = expand_control_abbreviation(spoken, target_locale)
+                    _onsets.speak(engine, spoken, target_voice, speech_locale, epoch, consume, protect=protect)
                 if self._current(epoch):
                     tail = processor.finish()
                     if pauses is not None:
