@@ -4,6 +4,7 @@ import re
 import unicodedata
 
 from speech.commands import BreakCommand, CharacterModeCommand, EndUtteranceCommand, IndexCommand, PitchCommand, LangChangeCommand
+from ._imports import is_imported
 from ._key_names import key_name
 from ._runtime import MAX_INPUT
 
@@ -89,10 +90,11 @@ def _script_runs(text, primary, fallback, default):
     start, previous = 0, None
     for offset, script in signals():
         if previous is not None and previous != script:
-            yield ("fallback" if previous == fallback else "primary", text[start:offset])
+            yield ("fallbackPart" if previous == fallback else "primaryPart", text[start:offset])
             start = offset
         previous = script
-    yield ("fallback" if (previous or default) == fallback else "primary", text[start:])
+    kind = "fallback" if (previous or default) == fallback else "primary"
+    yield (kind + "Part" if start else kind, text[start:])
 
 
 def route_fallback(prepared, primary, fallback, language):
@@ -143,6 +145,79 @@ def isolated_arabic_prompt(text, locale):
         text = _HAMZA_ABOVE_ALIF
     if text in (_HAMZA_ABOVE_ALIF, "\u0629", "\u0649"):
         return _LETTER_PROMPTS["ar"][text]
+    return None
+
+
+# Tested characters that can also arrive as standalone text, e.g. after a space.
+_ECHO_KEYS = {
+    "ar": "0\u0627\u062f\u0645\u0648",
+    "fi": "eiou7",
+    "hi": "7\u0905\u0907\u090f",
+    "it": "7",
+    "ko": "07\u3131\u3134\u3137\u3139\u3141\u3147",
+    "nl": "io",
+    "no": "ainou07",
+    "pl": "aeionrtu07",
+    "sv": "arnu0",
+}
+_ECHO_WORDS = {
+    "hi": {s: s + "!" for s in (
+        "\u0915\u093e", "\u0915\u094b", "\u0915\u0940", "\u0938\u0947",
+        "\u0914\u0930", "\u090f\u0915", "\u0939\u0948", "\u092a\u0930",
+    )},
+    "pl": {"do": "do!", "od": "od!", "po": "po,!"},
+}
+_VOICE_WORDS = {
+    ("pl", "\u0141ukasz"): {"na": "na!"},
+    ("pl", "Micha\u0142"): {"to": "to!!"},
+    ("sv", "Fredrik"): {"p\u00e5": "p\u00e5!!", "\u00e4r": "\u00e4r!", "nej": "nej!", "en": "en!", "nu": "nu!"},
+    ("sv", "Lovisa"): {"p\u00e5": "p\u00e5!"},
+    ("sv", "Maja"): {"nej": "nej!"},
+    ("sv", "Mattias"): {"och": "och!!!"},
+    ("sv", "Saga"): {"vi": "vi!!", "nu": "nu,!"},
+}
+_IMPORTED_POLISH = {"r": "er!", "n": "en,!", "t": "te!!!"}
+_SWEDISH_KEYS = {"t": "te!!", "7": "sju,!", "o": "o,!", "e": "e,!"}
+_SWEDISH_VOICE_KEYS = {
+    "Fredrik": {"u": "u!!", "i": "i!"},
+    "Saga": {"i": "i!"},
+    "Gustav": {"n": "enn?"},
+}
+
+
+def short_prompt(text, locale, voice, *, spelling=False):
+    """Choose a prompt for an isolated utterance, never a substring."""
+    if not text or len(text) > 3:
+        return None
+    if locale == "ar" and not spelling:
+        prompt = isolated_arabic_prompt(text, locale)
+        if prompt:
+            return prompt
+    if not voice:
+        return None
+    if is_imported(voice):
+        if locale != "pl":
+            return None
+        if text in ("na", "Na") and not spelling:
+            return "na!"
+        if text in ("a", "A", "e", "E", "i", "I") and not spelling:
+            return character_prompt(text, locale)
+        return _IMPORTED_POLISH.get(text.lower())
+    if len(text) == 1:
+        key = text.lower()
+        if locale == "ja":
+            if key in ("\u3042", "\u3048", "\u304b"):
+                return key + "!"
+            if spelling and key == "0" and voice == "Takumi":
+                return "\u30bc\u30ed!!"
+        if locale == "sv":
+            prompt = _SWEDISH_VOICE_KEYS.get(voice, {}).get(key) or _SWEDISH_KEYS.get(key)
+            if prompt:
+                return prompt
+        if not spelling and key in _ECHO_KEYS.get(locale, ""):
+            return character_prompt(key, locale)
+    if not spelling:
+        return _VOICE_WORDS.get((locale, voice), {}).get(text) or _ECHO_WORDS.get(locale, {}).get(text)
     return None
 
 
