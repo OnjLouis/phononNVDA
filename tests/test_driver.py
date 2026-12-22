@@ -716,6 +716,55 @@ class DriverTests(unittest.TestCase):
             wait_for(lambda: bool(self.driver._player.callbacks))
         self.assertEqual(FakeEngine.calls, [("\u0105", "Freya", "en")])
 
+    def test_polish_numbers_follow_actual_language_and_keep_indices(self):
+        polish = Path(self.folder.name) / "models" / "pl"
+        (polish / "voices").mkdir(parents=True)
+        for name in ("voices/Karolina.safetensors", "config.json", "tokenizer.json", "model.safetensors"):
+            (polish / name).touch()
+        self.driver.refreshLanguagePacks()
+        self.driver.voice = "Freya"
+        self.driver.setTaggedVoices({"pl": "Karolina"})
+        sequence = [commands.LangChangeCommand(lang="pl_PL"), "Po", "40", "minutach.",
+                    commands.IndexCommand(3), commands.LangChangeCommand(lang="en"), "40", commands.IndexCommand(4)]
+        self.driver.speak(sequence)
+        wait_for(lambda: len(self.driver._player.callbacks) == 3)
+        self.driver._player.drain()
+        self.assertEqual(FakeEngine.calls, [("Po czterdziestu minutach.", "Karolina", "pl"), ("40", "Freya", "en")])
+        self.assertEqual([item["index"] for item in notice.items], [3, 4])
+        with patch.object(driver_module.TaggedEngines, "speak", return_value=False) as tagged:
+            self.driver.speak([commands.LangChangeCommand(lang="pl_PL"), "40"])
+            wait_for(lambda: len(self.driver._player.callbacks) == 1)
+        self.assertEqual(tagged.call_args.args[1], "czterdzieści")
+        self.assertEqual(FakeEngine.calls[-1], ("40", "Freya", "en"))
+
+    def test_polish_list_counts_and_icon_positions_preserve_indexes(self):
+        polish = Path(self.folder.name) / "models" / "pl"
+        (polish / "voices").mkdir(parents=True)
+        for name in ("voices/Karolina.safetensors", "config.json", "tokenizer.json", "model.safetensors"):
+            (polish / name).touch()
+        self.driver.refreshLanguagePacks()
+        self.driver.voice = "Karolina"
+        self.driver.speak(["Pulpit", "lista", "z 63 elementami", commands.IndexCommand(1),
+                           "z 63 elementami", commands.IndexCommand(2),
+                           "Folder 2", "12 z 63", commands.IndexCommand(3),
+                           "REAPER x64", "31 z 63", commands.IndexCommand(4)])
+        wait_for(lambda: len(self.driver._player.callbacks) == 5)
+        self.driver._player.drain()
+        self.assertEqual([x[0] for x in FakeEngine.calls], [
+            "Pulpit lista z sześćdziesięcioma trzema elementami", "z sześćdziesięcioma trzema elementami",
+            "Folder dwa, dwanaście z-sześćdziesiąt trzy", "REAPER x64, trzydzieści jeden z-sześćdziesiąt trzy"])
+        self.assertEqual([item["index"] for item in notice.items], [1, 2, 3, 4])
+
+    def test_polish_normalization_skips_keys_and_oversize_expansions(self):
+        for kind in ("key", "character", "shortcut"):
+            self.assertEqual(driver_module.prepare_text("40", "pl", kind), "40")
+        for kind in ("text", "primary", "fallback"):
+            self.assertEqual(driver_module.prepare_text("40", "pl", kind), "czterdzieści")
+            self.assertEqual(driver_module.prepare_text("40", "de", kind), "40")
+        limit = driver_module._runtime.MAX_INPUT
+        text = "po 40 minutach " * (limit // len("po 40 minutach "))
+        self.assertEqual(driver_module.prepare_text(text, "pl", "text"), text)
+
     def test_polish_digits_use_names_only_for_isolated_keys(self):
         polish = Path(self.folder.name) / "models" / "pl"
         (polish / "voices").mkdir(parents=True)

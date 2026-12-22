@@ -15,6 +15,7 @@ from logHandler import log
 from speech.commands import BreakCommand, CharacterModeCommand, IndexCommand, PitchCommand, LangChangeCommand
 from synthDriverHandler import SynthDriver as BaseSynth, VoiceInfo, synthDoneSpeaking, synthIndexReached
 
+from . import _polish_numbers
 from ._audio import PAUSE_LENGTHS, PauseAdjuster, Processor, Treble, boost_pcm, percent, prepare_volume_boost
 from ._runtime import BASE_LANGUAGES, Engine, MODEL, NativeError, SAMPLE_RATE, WINDOWS, available, import_locales, language, language_models
 from ._sequence import character_prompt, events, expand_control_abbreviation, input_help_context, isolated_arabic_prompt, route_fallback
@@ -33,6 +34,14 @@ VOICE_VARIATIONS = {
     "default": ("Default", 0.3),
     "more": ("More", 0.7),
 }
+
+
+def prepare_text(text, locale, kind):
+    if locale == "pl" and kind in ("text", "primary", "fallback"):
+        expanded = _polish_numbers.expand(text)
+        # Keep the original chunk and its playback indexes if expansion would exceed the limit.
+        return expanded if len(expanded) <= _runtime.MAX_INPUT else text
+    return text
 
 
 def _voice_treble(raw):
@@ -519,6 +528,7 @@ class SynthDriver(BaseSynth):
                 spoken = prefix + prompt if prompt is not None else text
                 # Keep named spellings predictable, without changing variation for prose.
                 temperature = VOICE_VARIATIONS["default"][1] if prompt is not None else reading_temperature
+                spoken = prepare_text(spoken, target_locale, kind)
                 processor = Processor(rate, pitch, volume, boost, trim_leading_silence)
                 trim_leading_silence = False
                 pauses = PauseAdjuster(pause_length, volume) if volume and pause_length != "default" else None
@@ -539,6 +549,8 @@ class SynthDriver(BaseSynth):
                         target_voice, target_locale = voice, voice_locale
                         treble = treble_for(voice)
                         engine = engine_for(primary_model, voice_locale)
+                        if prompt is None:
+                            spoken = prepare_text(text, target_locale, kind)
                     if not self._current(epoch):
                         return
                     if engine is not previous_engine or temperature != previous_temperature:
