@@ -15,11 +15,11 @@ from logHandler import log
 from speech.commands import BreakCommand, CharacterModeCommand, IndexCommand, PitchCommand, LangChangeCommand
 from synthDriverHandler import SynthDriver as BaseSynth, VoiceInfo, synthDoneSpeaking, synthIndexReached
 
-from ._audio import PAUSE_LENGTHS, PauseAdjuster, Processor, Treble, boost_pcm, percent, prepare_volume_boost
+from ._audio import PAUSE_LENGTHS, JoinedSpeechEdges, PauseAdjuster, Processor, Treble, boost_pcm, percent, prepare_volume_boost
 from ._runtime import BASE_LANGUAGES, Engine, MODEL, NativeError, SAMPLE_RATE, WINDOWS, available, import_locales, language, language_models
-from ._sequence import character_prompt, events, expand_control_abbreviation, input_help_context, isolated_arabic_prompt, route_fallback
+from ._sequence import character_prompt, events, expand_control_abbreviation, input_help_context, isolated_arabic_prompt, portuguese_position_prompt, route_fallback, short_prompt
 from ._tagged import TaggedEngines, resolve_voice
-from . import _imports, _runtime, _settings
+from . import _imports, _onsets, _polish_numbers, _runtime, _settings
 from ._voice_languages import GROUPS, MODEL_GROUPS, normalise
 
 GPU_STARTUP_TIMEOUT = 5.0
@@ -33,6 +33,20 @@ VOICE_VARIATIONS = {
     "default": ("Default", 0.3),
     "more": ("More", 0.7),
 }
+
+
+def _prompt_temperature(variation, text, locale, *, spelling):
+    # The Norwegian model can invent a spoken continuation after a lone word at More.
+    if spelling or (variation == "more" and locale == "no" and text.rstrip(".!?").isalpha()):
+        return VOICE_VARIATIONS["default"][1]
+    return VOICE_VARIATIONS[variation][1]
+
+
+def _prepare_text(text, locale, kind, *, partial):
+    if not partial and locale == "pl" and kind in ("text", "primary", "fallback"):
+        expanded = _polish_numbers.expand(text)
+        return expanded if len(expanded) <= _runtime.MAX_INPUT else text
+    return text
 
 
 def _voice_treble(raw):
@@ -92,6 +106,7 @@ class SynthDriver(BaseSynth):
                                 availableInSettingsRing=True, defaultVal=False),) if WINDOWS else ()),
         DriverSetting("voiceVariation", "Voice variatio&n", availableInSettingsRing=True, defaultVal="default"),
         DriverSetting("treble", "Treble ga&in", availableInSettingsRing=True, defaultVal="0", displayName="Treble"),
+        BooleanDriverSetting("polishSentenceStarts", "Full Polish sentence starts", defaultVal=False),
     )
     supportedCommands = {IndexCommand, PitchCommand, BreakCommand, CharacterModeCommand, LangChangeCommand}
     supportedNotifications = {synthIndexReached, synthDoneSpeaking}
@@ -118,6 +133,7 @@ class SynthDriver(BaseSynth):
         self._pauseLength = "default"
         self._smoothSayAll = False
         self._experimentalSayAll = False
+        self._polishSentenceStarts = False
         self._voiceVariation = "default"
         self._trebleByVoice = {}
         self._lock = threading.Lock()
@@ -369,6 +385,12 @@ class SynthDriver(BaseSynth):
     def _set_experimentalSayAll(self, value):
         self._experimentalSayAll = bool(value)
 
+    def _get_polishSentenceStarts(self):
+        return self._polishSentenceStarts
+
+    def _set_polishSentenceStarts(self, value):
+        self._polishSentenceStarts = bool(value)
+
     def _get_availableVoicevariations(self):
         return OrderedDict((mode, StringParameterInfo(mode, label))
                            for mode, (label, _) in VOICE_VARIATIONS.items())
@@ -383,15 +405,17 @@ class SynthDriver(BaseSynth):
         return not epoch.is_set() and not self._stopping.is_set()
 
     def speak(self, speechSequence):
-        prepared = events(speechSequence, self._pitch, input_help=input_help_context() if WINDOWS else None)
+        input_help = input_help_context() if WINDOWS else None
         with self._control:
             with self._lock:
                 if self._stopping.is_set():
                     return
+                position = portuguese_position_prompt() if WINDOWS and self._voice_language(self._voice) == "pt" else None
+                prepared = events(speechSequence, self._pitch, input_help=input_help, position=position)
                 self._latest_job += 1
                 settings = (self._voice, self._rate, self._pitch, self._volume, self._rateBoost,
                             self._volumeBoost, self._pauseLength, self._voiceVariation, self._trebleByVoice,
-                            self._fallbackVoice)
+                            self._polishSentenceStarts, self._fallbackVoice)
                 self._jobs.put((self._epoch, self._latest_job, settings, prepared))
 
     def cancel(self):
@@ -433,17 +457,22 @@ class SynthDriver(BaseSynth):
                 tagged=None, mappings=None):
         if not self._current(epoch):
             return
-        voice, rate, pitch, volume, boost, volume_boost, pause_length, voice_variation, levels, _ = settings
+        preferred_model = fallback[0] if fallback is not None and fallback[0] != primary_model else None
+        (voice, rate, pitch, volume, boost, volume_boost, pause_length, voice_variation,
+         levels, polish_starts, _) = settings
         previous_engine = None
         previous_temperature = None
-        reading_temperature = VOICE_VARIATIONS[voice_variation][1]
         voice_locale = self._voice_language(voice)
         locale = voice_locale
         mapped = None
         primary_tag = self._voices[voice].language if voice in self._voices else voice_locale
         trim_leading_silence = self._trim_leading_silence
         if fallback is not None:
-            prepared = route_fallback(prepared, voice_locale, fallback[2], language)
+            def has_mapping(tag):
+                return resolve_voice(tag, primary_tag, self._voices, mappings) is not None
+
+            prepared = list(route_fallback(prepared, voice_locale, fallback[2], language,
+                                           has_mapping=has_mapping if mappings else None))
 
         def treble_for(voice_id):
             return Treble(int(levels[voice_id])) if voice_id in levels else None
@@ -455,7 +484,12 @@ class SynthDriver(BaseSynth):
                 data = treble.process(data)
             return self._feed(epoch, boost_pcm(data) if volume_boost else data)
 
-        for kind, value in prepared:
+        for position, (kind, value) in enumerate(prepared):
+            partial = kind in ("primaryPart", "fallbackPart")
+            if partial:
+                kind = kind.removesuffix("Part")
+            fallback_part = kind == "fallback" or kind.startswith("fallback-")
+            kind = kind.removeprefix("fallback-")
             if not self._current(epoch):
                 return
             if kind == "pitch":
@@ -475,11 +509,13 @@ class SynthDriver(BaseSynth):
             elif kind in ("text", "character", "key", "shortcut", "primary", "fallback"):
                 target_model, target_voice, target_locale = primary_model, voice, locale
                 alternate = None
-                if kind == "fallback":
+                if fallback_part:
                     target_model, target_voice, target_locale = fallback
+                    if tagged is not None and target_model != primary_model:
+                        alternate = fallback
                 elif kind == "primary":
                     target_locale = voice_locale
-                elif kind == "text" and mapped is not None:
+                elif kind in ("text", "character", "key") and mapped is not None:
                     target_locale = language(mapped.language)
                     model = MODEL if target_locale in BASE_LANGUAGES else self._models.get(target_locale)
                     if model == primary_model:
@@ -497,7 +533,7 @@ class SynthDriver(BaseSynth):
                         target_model, target_locale = primary_model, voice_locale
                 if alternate is None:
                     try:
-                        engine = engine_for(target_model, target_locale, secondary=kind == "fallback")
+                        engine = engine_for(target_model, target_locale, secondary=fallback_part)
                     except (OSError, NativeError):
                         if target_model == primary_model:
                             raise
@@ -510,16 +546,25 @@ class SynthDriver(BaseSynth):
                     return
                 text, prefix, key = value if kind == "shortcut" else (value, "", value)
                 prompt = None
+                spoken_voice = alternate[1] if alternate else target_voice
+                if kind == "character":
+                    prompt = short_prompt(key, target_locale, spoken_voice, spelling=True)
                 if kind in ("character", "key", "shortcut"):
-                    info = self._voices.get(target_voice)
-                    prompt = character_prompt(key, target_locale, input_help=kind in ("key", "shortcut"),
-                                              voice_locale=info.language if info else None)
+                    if prompt is None:
+                        info = self._voices.get(spoken_voice)
+                        prompt = character_prompt(key, target_locale, input_help=kind in ("key", "shortcut"),
+                                                  voice_locale=info.language if info else None)
                 else:
                     prompt = isolated_arabic_prompt(text, target_locale)
-                spoken = prefix + prompt if prompt is not None else text
-                # Keep named spellings predictable, without changing variation for prose.
-                temperature = VOICE_VARIATIONS["default"][1] if prompt is not None else reading_temperature
-                processor = Processor(rate, pitch, volume, boost, trim_leading_silence)
+                    if prompt is None and not partial:
+                        prompt = short_prompt(text, target_locale, spoken_voice)
+                spoken = prefix + prompt if prompt is not None else _prepare_text(
+                    text, target_locale, kind, partial=partial)
+                join_before = position > 0 and prepared[position - 1][0] == "join"
+                join_after = position + 1 < len(prepared) and prepared[position + 1][0] == "join"
+                edges = (JoinedSpeechEdges(volume, lead=join_before, tail=join_after)
+                         if volume and (join_before or join_after) else None)
+                processor = Processor(rate, pitch, volume, boost, trim_leading_silence or bool(edges and join_before))
                 trim_leading_silence = False
                 pauses = PauseAdjuster(pause_length, volume) if volume and pause_length != "default" else None
                 treble = treble_for(alternate[1] if alternate is not None else target_voice)
@@ -530,15 +575,33 @@ class SynthDriver(BaseSynth):
                     data = processor.process(pcm, count)
                     if pauses is not None:
                         data = pauses.process(data)
+                    if edges is not None:
+                        data = edges.process(data)
                     return feed_audio(data)
 
+                temperature = _prompt_temperature(voice_variation, spoken, target_locale, spelling=prompt is not None)
                 rendered = alternate is not None and tagged.speak(
-                    alternate, expand_control_abbreviation(spoken, target_locale), temperature, epoch, consume)
+                    alternate, expand_control_abbreviation(spoken, target_locale), temperature, epoch, consume,
+                    allow_gpu=self._backendState == "gpu" and (preferred_model is None or alternate[0] == preferred_model),
+                    retain_model=preferred_model)
                 if not rendered and self._current(epoch):
                     if alternate is not None:
                         target_voice, target_locale = voice, voice_locale
+                        if fallback_part or kind in ("character", "key"):
+                            info = self._voices.get(voice)
+                            prompt = (character_prompt(key, voice_locale, input_help=kind == "key",
+                                                       voice_locale=info.language if info else None)
+                                      if kind in ("character", "key") else isolated_arabic_prompt(text, voice_locale))
+                        elif not partial:
+                            prompt = short_prompt(text, voice_locale, voice)
+                        else:
+                            prompt = None
+                        spoken = prompt if prompt is not None else _prepare_text(
+                            text, voice_locale, kind, partial=partial)
                         treble = treble_for(voice)
                         engine = engine_for(primary_model, voice_locale)
+                        temperature = _prompt_temperature(voice_variation, spoken, target_locale,
+                                                          spelling=prompt is not None)
                     if not self._current(epoch):
                         return
                     if engine is not previous_engine or temperature != previous_temperature:
@@ -549,12 +612,18 @@ class SynthDriver(BaseSynth):
                         info = self._voices.get(target_voice)
                         if info and info.language == "en_GB":
                             speech_locale = info.language
-                    engine.speak(expand_control_abbreviation(spoken, target_locale),
-                                 target_voice, speech_locale, epoch, consume)
+                    spoken = expand_control_abbreviation(spoken, target_locale)
+                    if (polish_starts and volume and speech_locale == "pl" and kind in ("text", "primary")
+                            and _onsets.eligible(spoken)):
+                        _onsets.speak(engine, spoken, target_voice, speech_locale, epoch, consume)
+                    else:
+                        engine.speak(spoken, target_voice, speech_locale, epoch, consume)
                 if self._current(epoch):
                     tail = processor.finish()
                     if pauses is not None:
                         tail = pauses.process(tail) + pauses.finish()
+                    if edges is not None:
+                        tail = edges.process(tail) + edges.finish()
                     if tail:
                         feed_audio(tail)
         self._feed(epoch, callback=lambda: self._done(epoch, job))
@@ -599,8 +668,8 @@ class SynthDriver(BaseSynth):
             if self._gpuStartupTimer is None or self._worker is not worker or self._stopping.is_set():
                 return
             self._gpuStartupTimer = None
-            _runtime.quarantine_gpu_startup()
-            log.warning("Phonon Vulkan startup did not finish within %.1f seconds; using CPU until NVDA restarts.",
+            _runtime.quarantine_gpu_startup(worker)
+            log.warning("Phonon Vulkan startup did not finish within %.1f seconds; using CPU until a manual retry or restart.",
                         GPU_STARTUP_TIMEOUT)
             # Retire the stalled worker without touching its thread-owned native handle.
             self._worker = threading.Thread(target=self._run, name="Phonon CPU speech", daemon=True)
@@ -608,7 +677,7 @@ class SynthDriver(BaseSynth):
 
     def _run(self):
         worker = threading.current_thread()
-        use_gpu = self._useGpu and _runtime.gpu_startup_allowed()
+        use_gpu = self._useGpu and _runtime.gpu_startup_allowed() and not _runtime.arm_worker()
         owns_player = False
         engines = OrderedDict()
         failed_secondary = set()
@@ -621,6 +690,9 @@ class SynthDriver(BaseSynth):
             return Engine(model=model, locale=locale if model != MODEL else "en",
                           use_gpu=use_gpu and not secondary, gpu_adapter=self._gpuAdapter,
                           on_gpu_checked=on_gpu_checked)
+
+        def open_alternate(model, locale):
+            return open_engine(model, locale, secondary=True)
 
         def finish_gpu_check():
             # Stop timing before an ordinary Vulkan failure falls back to CPU loading.
@@ -713,15 +785,20 @@ class SynthDriver(BaseSynth):
                             settings = (self._bundledVoice(), *settings[1:])
                             locale = self._voice_language(settings[0])
                         mappings = self._taggedVoices
-                        if mappings and tagged is None:
-                            tagged = TaggedEngines(lambda model, code: open_engine(model, code, secondary=True))
-                        elif tagged is not None and mappings and requested_model != primary:
+                        fallback = self._fallback_target(settings[-1], locale)
+                        # Use the asynchronous cache for the selected fallback on a GPU too,
+                        # even without explicit language mappings.
+                        use_alternate_worker = bool(mappings or (fallback and use_gpu))
+                        if use_alternate_worker and tagged is None:
+                            tagged = TaggedEngines(open_alternate, open_accelerated=open_engine)
+                        elif tagged is not None and use_alternate_worker and requested_model != primary:
                             tagged.clear()
                         # A cancelled native open may still be freeing the old cache.
-                        legacy_ready = not mappings and (tagged is None or tagged.drained)
-                        fallback = self._fallback_target(settings[-1], locale) if legacy_ready else None
+                        legacy_ready = not use_alternate_worker and (tagged is None or tagged.drained)
+                        if not use_alternate_worker and not legacy_ready:
+                            fallback = None
                         primary = requested_model
-                        keep_two = fallback is not None
+                        keep_two = fallback is not None and legacy_ready
                         if not keep_two:
                             for model in list(engines):
                                 if model != primary:
@@ -761,7 +838,13 @@ class SynthDriver(BaseSynth):
 
     def _set_backend_status(self, engine):
         self.backendGpuName = engine.gpu_name
-        self._backendState = {"GPU (Vulkan)": "gpu", "CPU": "cpu-fallback" if self._useGpu else "cpu"}.get(engine.backend, "unknown")
+        self.backendCpuMode = _runtime.cpu_mode(engine.backend)
+        cpu_state = "cpu-fallback" if self._useGpu and not (
+            self.backendCpuMode == "x64-on-arm64" and _runtime.arm_worker()
+        ) else "cpu"
+        self._backendState = {
+            "GPU (Vulkan)": "gpu", "CPU": cpu_state, _runtime.ARM_CPU: "cpu",
+        }.get(engine.backend, "unknown")
 
     def _report_engine_ready(self, engine, start):
         self._set_backend_status(engine)

@@ -12,6 +12,7 @@ import gui
 import gui.guiHelper
 import gui.settingsDialogs
 import wx
+import speech
 import synthDriverHandler
 import languageHandler
 import nvwave
@@ -210,6 +211,23 @@ def _voiceDetails(parent, locales, name, data, existing=None):
             stopPreview()
 
 
+def _installedVoiceLocales():
+    return sorted(_runtime.import_locales(_runtime.language_models(_runtime.MODEL)),
+                  key=lambda code: languageHandler.getLanguageDescription(code) or code)
+
+
+def _importVoice(parent, name, data):
+    details = _voiceDetails(parent, _installedVoiceLocales(), name, data)
+    if details is None:
+        return None
+    try:
+        return _imports.save_voice(_imports.profile_root(), data, *details,
+                                   lambda draft: _runtime.validate_import(draft, details[1]))
+    except (OSError, ValueError, _runtime.NativeError):
+        _reportVoiceError(_("Could not import this voice. Choose a compatible Phonon .safetensors file and enter a valid name."))
+        return None
+
+
 def _manageVoices(parent):
     root = _imports.profile_root()
     dialog = wx.Dialog(parent, title=_("Manage imported Phonon voices"))
@@ -224,9 +242,6 @@ def _manageVoices(parent):
         dialog.SetEscapeId(wx.ID_CLOSE)
         dialog.SetSizerAndFit(helper.sizer)
         entries = ()
-        def installedLocales():
-            return sorted(_runtime.import_locales(_runtime.language_models(_runtime.MODEL)),
-                          key=lambda code: languageHandler.getLanguageDescription(code) or code)
 
         def updateRemoval(event=None):
             remove.Enable(voices.GetSelection() != wx.NOT_FOUND)
@@ -239,7 +254,7 @@ def _manageVoices(parent):
             except OSError:
                 entries = ()
                 _reportVoiceError(_("Phonon could not read the imported voice folder."))
-            available = set(installedLocales())
+            available = set(_installedVoiceLocales())
             labels = []
             for voice in entries:
                 label = _("{name}, {language}").format(name=voice.name,
@@ -261,15 +276,13 @@ def _manageVoices(parent):
                 path = Path(picker.GetPath())
             try:
                 data = _imports.read_source(path)
-                details = _voiceDetails(dialog, installedLocales(), path.stem[:_imports.MAX_NAME], data)
-                if details is None:
-                    return
-                voice = _imports.save_voice(root, data, *details, lambda draft: _runtime.validate_import(draft, details[1]))
             except (OSError, ValueError, _runtime.NativeError):
                 _reportVoiceError(_("Could not import this voice. Choose a compatible Phonon .safetensors file and enter a valid name."))
                 return
-            refresh(voice.id)
-            voices.SetFocus()
+            voice = _importVoice(dialog, path.stem[:_imports.MAX_NAME], data)
+            if voice is not None:
+                refresh(voice.id)
+                voices.SetFocus()
 
         def onEdit(event):
             index = voices.GetSelection()
@@ -278,7 +291,7 @@ def _manageVoices(parent):
             voice = entries[index]
             try:
                 data = _imports.read_voice(root, voice.id)
-                details = _voiceDetails(dialog, installedLocales(), voice.name, data, voice.locale)
+                details = _voiceDetails(dialog, _installedVoiceLocales(), voice.name, data, voice.locale)
                 if details is not None:
                     _runtime.validate_import(data, details[1])
                     _imports.update_locale(root, voice.id, details[1])
@@ -440,6 +453,8 @@ class PhononSettingsPanel(gui.settingsDialogs.SettingsPanel):
     def makeSettings(self, settingsSizer):
         helper = gui.guiHelper.BoxSizerHelper(self, sizer=settingsSizer)
         self.gpu = None
+        self.retryGpu = None
+        self._gpuRetrySynth = None
         self._adapterScanStarted = False
         self._adapterDestroyed = False
         if _runtime.WINDOWS:
@@ -455,13 +470,17 @@ class PhononSettingsPanel(gui.settingsDialogs.SettingsPanel):
                                                style=wx.TE_READONLY | wx.TE_MULTILINE)
         self.backend.SetName(_("Status"))
         self.backend.SetValue("")
+        if self.gpu is not None:
+            self.retryGpu = helper.addItem(wx.Button(self, label=_("&Retry GPU")))
+            self.retryGpu.Bind(wx.EVT_BUTTON, self.onRetryGpu)
+            self.adapter.Bind(wx.EVT_CHOICE, self.refreshBackend)
         self.countStock()
         self._packStates = {}
         self.countImported()
-        self.fallbackLanguage = helper.addLabeledControl(_("Fallback la&nguage:"), wx.Choice, choices=[])
-        self.fallbackVoice = helper.addLabeledControl(_("Fallback &voice:"), wx.Choice, choices=[])
-        self.fallbackLanguage.SetName(_("Fallback language"))
-        self.fallbackVoice.SetName(_("Fallback voice"))
+        self.fallbackLanguage = helper.addLabeledControl(_("Reading fallback la&nguage:"), wx.Choice, choices=[])
+        self.fallbackVoice = helper.addLabeledControl(_("Reading fallback &voice:"), wx.Choice, choices=[])
+        self.fallbackLanguage.SetName(_("Reading fallback language"))
+        self.fallbackVoice.SetName(_("Reading fallback voice"))
         self._fallbackLocales = []
         self._fallbackVoiceIds = []
         self._fallbackCatalogueKey = None
@@ -507,6 +526,7 @@ class PhononSettingsPanel(gui.settingsDialogs.SettingsPanel):
         _settings.save_interval(value)
         if _updater is not None:
             _updater.setInterval(value)
+        self.refreshBackend()
 
     def onTaggedVoices(self, event):
         with wx.Dialog(self, title=_("Voices for tagged languages")) as dialog:
@@ -548,8 +568,33 @@ class PhononSettingsPanel(gui.settingsDialogs.SettingsPanel):
         self._updateFallbackEnabled()
 
     def _updateFallbackEnabled(self):
-        self.fallbackLanguage.Enable(not self._taggedVoices)
-        self.fallbackVoice.Enable(not self._taggedVoices and bool(self._fallbackVoiceIds))
+        self.fallbackLanguage.Enable(True)
+        self.fallbackVoice.Enable(bool(self._fallbackVoiceIds))
+
+    def _canRetryGpu(self, synth):
+        if (self.retryGpu is None or not self.gpu.GetValue() or not _settings.use_gpu()
+                or getattr(synth, "name", None) != "phononLocal"
+                or getattr(synth, "backendStatus", None) != "cpu-fallback"):
+            return False
+        index = self.adapter.GetSelection()
+        return 0 <= index < len(self._adapterIds) and self._adapterIds[index] == _settings.gpu_adapter()
+
+    def onRetryGpu(self, event):
+        synth = synthDriverHandler.getSynth()
+        if not self._canRetryGpu(synth):
+            return
+        if not _runtime.prepare_gpu_retry(_settings.gpu_adapter()):
+            ui.message(_("The previous GPU attempt is still running. Phonon will keep using the CPU."))
+            return
+        # Reload only the active synth, using saved settings, like NVDA's Audio panel does.
+        speech.cancelSpeech()
+        if not synthDriverHandler.setSynth(synth.name):
+            ui.message(_("Phonon could not be reloaded."))
+            self.refreshBackend()
+            return
+        self._gpuRetrySynth = synthDriverHandler.getSynth()
+        self.refreshBackend()
+        self.backend.SetFocus()
 
     def refreshBackend(self, event=None):
         states = {code: status for code, (status, percent) in _packJobs.snapshot()[1].items()}
@@ -561,6 +606,7 @@ class PhononSettingsPanel(gui.settingsDialogs.SettingsPanel):
         if synth is None or getattr(synth, "name", "") != "phononLocal":
             text = _("Phonon is not running; backend has not been tested.")
         else:
+            state = getattr(synth, "backendStatus", "unknown")
             text = {
                 "starting": _("Initializing Phonon."),
                 "gpu": _("GPU (Vulkan)."),
@@ -568,9 +614,19 @@ class PhononSettingsPanel(gui.settingsDialogs.SettingsPanel):
                 "cpu-fallback": _("CPU fallback (GPU initialization unavailable)."),
                 "failed": _("Phonon initialization or synthesis failed."),
                 "stopped": _("Phonon is stopped."),
-            }.get(getattr(synth, "backendStatus", "unknown"), _("Current engine has not reported its backend."))
+            }.get(state, _("Current engine has not reported its backend."))
+            if state in ("cpu", "cpu-fallback"):
+                architecture = {
+                    "arm64": _("CPU (native ARM64)."),
+                    "x64-on-arm64": _("CPU (x64 emulated on ARM)."),
+                    "x64": _("CPU (native x64)."),
+                }.get(getattr(synth, "backendCpuMode", None))
+                if architecture:
+                    text = architecture
+                    if state == "cpu-fallback":
+                        text += " " + _("GPU initialization unavailable.")
             gpu_name = getattr(synth, "backendGpuName", "")
-            if gpu_name and getattr(synth, "backendStatus", "") == "gpu":
+            if gpu_name and state == "gpu":
                 text = _("GPU (Vulkan): {name}.").format(name=gpu_name)
         summary = _("Built-in voices: {builtIn}. Imported voices: {imported}.").format(
             builtIn=self._stockCount, imported=self._importCount
@@ -582,6 +638,17 @@ class PhononSettingsPanel(gui.settingsDialogs.SettingsPanel):
         text = summary + "\n" + text
         if self.backend.GetValue() != text:
             self.backend.SetValue(text)
+        if self.retryGpu is not None:
+            self.retryGpu.Enable(self._canRetryGpu(synth))
+        if self._gpuRetrySynth is not None:
+            if synth is not self._gpuRetrySynth:
+                self._gpuRetrySynth = None
+            elif synth.backendStatus != "starting":
+                self._gpuRetrySynth = None
+                if synth.backendStatus == "gpu":
+                    ui.message(_("Phonon is now using the GPU."))
+                elif synth.backendStatus == "cpu-fallback":
+                    ui.message(_("GPU retry did not succeed. Phonon is still using the CPU."))
 
     def countImported(self):
         try:
@@ -630,6 +697,8 @@ class PhononSettingsPanel(gui.settingsDialogs.SettingsPanel):
             return
         enabled = self.gpu.GetValue()
         self.adapter.Enable(enabled and len(self._adapterIds) > 1)
+        if self.retryGpu is not None:
+            self.retryGpu.Enable(self._canRetryGpu(synthDriverHandler.getSynth()))
         if not enabled or self._adapterScanStarted:
             return
         self._adapterScanStarted = True
@@ -693,6 +762,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         self._registered = False
         self._updater = None
         self._writerChunks = None
+        self._voiceFileTimer = None
         if getattr(globalVars.appArgs, "secure", False):
             return
         if _runtime.WINDOWS:
@@ -704,10 +774,43 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
             self._updater = GitHubReleaseUpdater("phononLocal", "Phonon", "OnjLouis", "phononNVDA")
             _updater = self._updater
             self._updater.start()
+        elif _runtime.LINUX and os.environ.get("XDG_RUNTIME_DIR"):
+            self._voiceFileTimer = wx.CallLater(1000, self._pollVoiceFiles)
+            threading.Thread(target=self._registerVoiceFiles, name="Phonon desktop file registration", daemon=True).start()
         categories = gui.settingsDialogs.NVDASettingsDialog.categoryClasses
         if PhononSettingsPanel not in categories:
             categories.append(PhononSettingsPanel)
         self._registered = True
+
+    @staticmethod
+    def _registerVoiceFiles():
+        from . import _linux_voice_files
+
+        try:
+            _linux_voice_files.register()
+        except OSError:
+            log.warning("Phonon: could not register the desktop voice file handler", exc_info=True)
+
+    def _pollVoiceFiles(self):
+        from . import _linux_voice_files
+
+        try:
+            request = _linux_voice_files.receive()
+            if request is None:
+                return
+            gui.mainFrame.prePopup()
+            try:
+                if _importVoice(gui.mainFrame, *request):
+                    synth = synthDriverHandler.getSynth()
+                    if getattr(synth, "name", None) == "phononLocal":
+                        synth.refreshImportedVoices()
+            finally:
+                gui.mainFrame.postPopup()
+        except (OSError, ValueError):
+            log.debugWarning("Phonon: could not process the desktop voice file request", exc_info=True)
+        finally:
+            if self._registered:
+                self._voiceFileTimer = wx.CallLater(1000, self._pollVoiceFiles)
 
     def event_gainFocus(self, obj, nextHandler):
         try:
@@ -724,6 +827,15 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 
     def terminate(self):
         global _updater
+        self._registered, registered = False, self._registered
+        if self._voiceFileTimer is not None:
+            self._voiceFileTimer.Stop()
+            from . import _linux_voice_files
+
+            try:
+                _linux_voice_files.stop_listening()
+            except OSError:
+                pass
         if self._writerChunks is not None:
             self._writerChunks.close()
         _packJobs.cancel()
@@ -732,6 +844,6 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         if _updater is self._updater:
             _updater = None
         categories = gui.settingsDialogs.NVDASettingsDialog.categoryClasses
-        if self._registered and PhononSettingsPanel in categories:
+        if registered and PhononSettingsPanel in categories:
             categories.remove(PhononSettingsPanel)
         super().terminate()

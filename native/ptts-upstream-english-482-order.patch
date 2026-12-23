@@ -1,0 +1,51 @@
+diff --git a/ptts/src/preprocess/english_reading.rs b/ptts/src/preprocess/english_reading.rs
+index 1ed91aa..9e47885 100644
+--- a/ptts/src/preprocess/english_reading.rs
++++ b/ptts/src/preprocess/english_reading.rs
+@@ -106,6 +106,7 @@ fn quantity(body: &str, whole: bool, previous: &str, before: &str, next: &str, b
+     };
+     // Keep split amounts, measurements, code groups and expressions with their native rules.
+     const CLAUSE_END: [char; 6] = ['.', ',', '!', '?', ')', ']'];
++    let established_year = previous == "Est." && !grouped && body.len() == 4;
+     let previous = previous.trim_end_matches(CLAUSE_END);
+     let next = next.trim_end_matches(CLAUSE_END);
+     let structured = |s: &str| {
+@@ -114,11 +115,13 @@ fn quantity(body: &str, whole: bool, previous: &str, before: &str, next: &str, b
+                 || matches!(c, '%' | '°' | '℃' | '℉' | '+' | '-' | '=' | '/' | '#' | '*')
+         }) || is(CURRENCIES, s)
+     };
+-    let area = next.strip_suffix(['2', '3'])
++    let area = next.strip_suffix(['2', '3', '\u{00b2}', '\u{00b3}'])
+         .is_some_and(|unit| unit == "m" || super::SLASH_UNITS.contains(&unit));
+     let calendar_day = (1..=31).contains(&value) && (is(MONTHS, previous) || is(MONTHS, next));
+     let clock_hour = (1..=12).contains(&value) && is(&["am", "a.m", "pm", "p.m"], next);
+-    if structured(previous) || structured(next) || area || next.contains('/')
++    // The upstream rules need the original digits for these symbols, units and years.
++    if matches!(previous, "<" | ">") || matches!(next, "hp" | "m") || established_year
++        || structured(previous) || structured(next) || area || next.contains('/')
+         || super::SLASH_UNITS.contains(&next) || calendar_day || clock_hour
+     {
+         return None;
+@@ -181,6 +184,22 @@ pub(super) fn rewrite(input: &str, numbers: bool, words: bool, british: bool) ->
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn leaves_digits_for_upstream_english_rules() {
++        for policy in ["en-us", "en-gb"].map(|locale| locale.parse::<super::super::Normalize>().unwrap()) {
++            for (input, expected) in [
++                ("< 100", "less than 100"),
++                ("> 50", "greater than 50"),
++                ("120 m\u{00b2}", "120 square meters"),
++                ("180 hp", "180 horsepower"),
++                ("1 m", "1 meter"),
++                ("Est. 2026", "Established 2026"),
++            ] {
++                assert_eq!(policy.apply(input), expected, "{input}");
++            }
++        }
++    }
++
+     #[test]
+     fn reads_plain_cardinals_in_english_sentences() {
+         let gb: super::super::Normalize = "en-gb".parse().unwrap();

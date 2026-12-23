@@ -18,6 +18,9 @@ _SHORT_HEAD_FRAMES = 95 // _FRAME_MS
 _SHORT_TAIL_FRAMES = 25 // _FRAME_MS
 _LONG_MIN_FRAMES = 120 // _FRAME_MS
 _LONG_EXTRA = bytes(80 // _FRAME_MS * _FRAME_BYTES)
+_JOIN_KEEP_BYTES = SAMPLE_RATE * 60 // 1000 * 2
+_JOIN_LEAD_LIMIT_BYTES = SAMPLE_RATE * 450 // 1000 * 2
+_JOIN_TAIL_LIMIT_BYTES = SAMPLE_RATE * 1000 // 1000 * 2
 
 _PCM16_MAX = 32767
 _BOOST_GAIN_NUMERATOR = 3
@@ -159,6 +162,55 @@ class PauseAdjuster:
     def finish(self):
         # A short final fragment can contain speech; preserve it intact.
         return b"".join(self._tail) + self._partial
+
+
+class JoinedSpeechEdges:
+    """Shorten quiet padding only at a synthetic join between two requests."""
+
+    def __init__(self, volume, *, lead=False, tail=False):
+        self._threshold = max(1, _QUIET_PEAK * percent(volume) // 100)
+        self._lead = bytearray() if lead else None
+        self._tail = bytearray() if tail else None
+        self._heard_tail = False
+
+    def process(self, pcm):
+        threshold = self._threshold
+        if self._lead is not None:
+            first = next((i for i, sample in enumerate(memoryview(pcm).cast("h"))
+                          if abs(sample) > threshold), None)
+            if first is None:
+                self._lead.extend(pcm)
+                if len(self._lead) < _JOIN_LEAD_LIMIT_BYTES:
+                    return b""
+                pcm = bytes(self._lead)
+            else:
+                keep = bytes(self._lead[-_JOIN_KEEP_BYTES:]) + pcm
+                pcm = keep[max(0, len(keep) - len(pcm) + first * 2 - _JOIN_KEEP_BYTES):]
+            self._lead = None
+        if self._tail is None:
+            return pcm
+        samples = memoryview(pcm).cast("h")
+        end = next((i + 1 for i in range(len(samples) - 1, -1, -1)
+                    if abs(samples[i]) > threshold), 0) * 2
+        if end:
+            self._heard_tail = True
+            output = bytes(self._tail) + pcm[:end]
+            self._tail = bytearray(pcm[end:])
+            return output
+        self._tail.extend(pcm)
+        excess = len(self._tail) - _JOIN_TAIL_LIMIT_BYTES
+        if excess <= 0:
+            return b""
+        output = bytes(self._tail[:excess])
+        del self._tail[:excess]
+        return output
+
+    def finish(self):
+        if self._lead is not None:
+            return bytes(self._lead)
+        if self._tail is not None:
+            return bytes(self._tail[:_JOIN_KEEP_BYTES] if self._heard_tail else self._tail)
+        return b""
 
 
 @cache

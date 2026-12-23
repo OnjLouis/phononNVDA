@@ -26,6 +26,7 @@ class Control:
     def GetValue(self): return self.value
     def SetSelection(self, value): self.selection = value
     def GetSelection(self): return self.selection
+    def SetFocus(self): self.focused = True
     def Enable(self, value): self.enabled = value
     def Bind(self, event, handler): self.bindings[event] = handler
 
@@ -117,10 +118,10 @@ class SettingsTests(unittest.TestCase):
 
     def test_gpu_updates_and_help_have_unique_mnemonics(self):
         labels = [control.label for control in self.panel.children]
-        self.assertEqual(labels, ["Use &GPU acceleration when available", "Graphics &adapter:", "&Status:",
-            "Fallback la&nguage:", "Fallback &voice:", "Voices for &tagged languages...", "Manage &languages...", "&Manage imported voices...",
+        self.assertEqual(labels, ["Use &GPU acceleration when available", "Graphics &adapter:", "&Status:", "&Retry GPU",
+            "Reading fallback la&nguage:", "Reading fallback &voice:", "Voices for &tagged languages...", "Manage &languages...", "&Manage imported voices...",
             "Check for &updates:", "&Check for updates now", "&Help"])
-        self.assertEqual([label.split("&", 1)[1][0].lower() for label in labels], ["g", "a", "s", "n", "v", "t", "l", "m", "u", "c", "h"])
+        self.assertEqual([label.split("&", 1)[1][0].lower() for label in labels], ["g", "a", "s", "r", "n", "v", "t", "l", "m", "u", "c", "h"])
         self.assertFalse(self.panel.gpu.GetValue())
         self.assertEqual(self.panel.interval.name, "Check for updates")
         self.assertEqual(self.panel.interval.choices, ["Never", "Hourly", "Daily"])
@@ -137,13 +138,52 @@ class SettingsTests(unittest.TestCase):
                 self.panel.refreshBackend()
                 self.assertIn(expected, self.panel.backend.GetValue())
 
+    def test_retry_uses_saved_gpu_settings_and_announces_outcome(self):
+        old = types.SimpleNamespace(name="phononLocal", backendStatus="cpu-fallback")
+        new = types.SimpleNamespace(name="phononLocal", backendStatus="starting")
+        message = sys.modules["ui"].message
+        self.assertFalse(self.panel.retryGpu.enabled)
+        self.module._settings.save_use_gpu(True)
+        self.panel.gpu.SetValue(True)
+        with (patch.object(fixture.handler, "getSynth", return_value=old) as current,
+              patch.object(fixture.handler, "setSynth", return_value=True, create=True) as reload,
+              patch.object(sys.modules["speech"], "cancelSpeech", create=True) as cancel,
+              patch.object(self.module._runtime, "prepare_gpu_retry", return_value=False, create=True) as prepare):
+            self.panel.refreshBackend()
+            self.assertTrue(self.panel.retryGpu.enabled)
+            self.panel.retryGpu.bindings["button"](None)
+            prepare.assert_called_once_with("")
+            reload.assert_not_called()
+            cancel.assert_not_called()
+            self.assertIn("previous GPU attempt", message.call_args.args[0])
+
+            def switch(name):
+                current.return_value = new
+                return True
+            reload.side_effect = switch
+            prepare.return_value = True
+            self.panel.retryGpu.bindings["button"](None)
+            reload.assert_called_once_with("phononLocal")
+            cancel.assert_called_once()
+            self.assertTrue(self.panel.backend.focused)
+            self.assertFalse(self.panel.retryGpu.enabled)
+            self.panel.retryGpu.bindings["button"](None)
+            reload.assert_called_once()
+            new.backendStatus = "gpu"
+            self.panel.refreshBackend()
+            self.assertEqual(message.call_args.args[0], "Phonon is now using the GPU.")
+            message.reset_mock()
+            self.panel.refreshBackend()
+            message.assert_not_called()
+        self.assertTrue(self.module._settings.use_gpu())
+
     def test_manage_languages_is_in_tab_order_before_imports_and_updates(self):
         catalogue = types.SimpleNamespace(is_file=lambda: True)
         with (patch.object(self.module._language_packs, "CATALOGUE", catalogue),
               patch.object(self.module._language_packs, "catalogue", return_value={})):
             panel = self.module.PhononSettingsPanel()
             panel.makeSettings(object())
-        self.assertEqual(panel.children[5:9], [panel.tagged, panel.languages, panel.imports, panel.interval])
+        self.assertEqual(panel.children[6:10], [panel.tagged, panel.languages, panel.imports, panel.interval])
         self.assertEqual(panel.languages.label, "Manage &languages...")
         self.assertEqual(panel.languages.bindings["button"], panel.onManageLanguages)
 
@@ -164,7 +204,7 @@ class SettingsTests(unittest.TestCase):
             self.assertEqual(self.panel._taggedVoices, {})
             self.panel.tagged.bindings["button"](None)
         self.assertEqual(self.panel._taggedVoices, draft)
-        self.assertFalse(self.panel.fallbackLanguage.enabled)
+        self.assertTrue(self.panel.fallbackLanguage.enabled)
 
     def test_manage_dialog_receives_complete_catalogue_including_installed_packs(self):
         packages = self.module._language_packs
@@ -181,7 +221,7 @@ class SettingsTests(unittest.TestCase):
 
     def test_backend_is_read_only_and_tabbable_after_gpu(self):
         self.assertEqual(self.panel.backend.style, self.module.wx.TE_READONLY | self.module.wx.TE_MULTILINE)
-        self.assertEqual(self.panel.children[:5], [self.panel.gpu, self.panel.adapter, self.panel.backend,
+        self.assertEqual(self.panel.children[:6], [self.panel.gpu, self.panel.adapter, self.panel.backend, self.panel.retryGpu,
                          self.panel.fallbackLanguage, self.panel.fallbackVoice])
 
     def test_fallback_choice_filters_voices_and_none_turns_it_off(self):

@@ -1,4 +1,5 @@
 """Speech lifecycle regressions with isolated NVDA interfaces and no playback."""
+import builtins
 import ctypes
 import importlib
 import math
@@ -100,6 +101,22 @@ sys.modules["speech"].getCurrentLanguage = lambda: "en_GB"
 
 
 class AudioRateTests(unittest.TestCase):
+    def test_join_trims_only_padding_and_keeps_quiet_speech(self):
+        audio = importlib.import_module("synthDrivers.phononLocal._audio")
+        padding = bytes(2400 * 2)
+        quiet_speech = struct.pack("<h", 140) * 2400
+        loud = struct.pack("<h", 3000) * 2400
+        for lead, tail, source, target in (
+            (True, False, padding + quiet_speech + loud, bytes(1440 * 2) + quiet_speech + loud),
+            (False, True, loud + padding + quiet_speech + padding, loud + padding + quiet_speech + bytes(1440 * 2)),
+            (True, False, padding, padding),
+            (False, True, padding, padding),
+        ):
+            with self.subTest(lead=lead, tail=tail, target=len(target)):
+                edges = audio.JoinedSpeechEdges(100, lead=lead, tail=tail)
+                out = [edges.process(source[i:i + 254]) for i in range(0, len(source), 254)]
+                self.assertEqual(b"".join(out) + edges.finish(), target)
+
     def test_treble_shelf_response_and_chunk_boundaries(self):
         for db in (3, 6):
             for hz, gain in ((300, 0), (3500, db / 2), (9000, db)):
@@ -211,6 +228,115 @@ class AudioRateTests(unittest.TestCase):
         self.assertEqual(adjust.process(pause) + adjust.finish(), pause)
 
 
+class PolishOnsetTests(unittest.TestCase):
+    phrase = "Jutro po południu wyjrzy słońce."
+
+    def test_only_complete_sentences_with_room_for_context(self):
+        onsets = driver_module._onsets
+        self.assertTrue(onsets.eligible(self.phrase))
+        for text in ("", "40", "40.", "OK", "j", "Jutro rano.", "Jutro po południu wyjrzy słońce",
+                     "0 1 2 3 4 5 6 7 8 9 10.", "A " * 2047 + "B."):
+            self.assertFalse(onsets.eligible(text), text[:20])
+
+    def test_stream_keeps_the_quiet_onset_across_native_block_sizes(self):
+        onsets = driver_module._onsets
+        context = [0.25] * 12000 + [0.0] * 9600
+        quiet = [0.001] * 720
+        speech = quiet + [0.125] * 17000
+        for step in (131, 1920, 24000, 48000):
+            output = []
+
+            def receive(pcm, count):
+                output.extend(pcm[:count])
+                return True
+
+            gate = onsets._Start(receive)
+            samples = context + speech
+            for i in range(0, len(samples), step):
+                part = samples[i:i + step]
+                block = (ctypes.c_float * len(part))(*part)
+                self.assertTrue(gate(block, len(part)))
+                if i + len(part) <= len(context):
+                    self.assertFalse(output)
+            self.assertTrue(gate.started)
+            self.assertEqual(len(output), 2880 + 17000)
+            self.assertEqual(output[:2160], [0.0] * 2160)
+            self.assertAlmostEqual(output[2160], 0.001)
+            self.assertEqual(output[2880:], [0.125] * 17000)
+
+    def test_allow_a_long_pause_but_never_search_beyond_the_limit(self):
+        for onset_ms, expected in ((1310, True), (1350, True), (1355, False)):
+            output = []
+            gate = driver_module._onsets._Start(lambda p, n: output.append(n) or True)
+            samples = [0.25] * 12000 + [0.0] * ((onset_ms - 500) * 24) + [0.125] * 120
+            block = (ctypes.c_float * len(samples))(*samples)
+            self.assertEqual(gate(block, len(samples)), expected)
+            self.assertEqual(output, [2880 + 120] if expected else [])
+
+    def test_ambiguous_audio_retries_only_the_original(self):
+        for samples in ([], [0.0] * 30000, [0.15] * 32000,
+                        [0.2] * 4000 + [0.0] * 15000 + [0.12] * 4000,
+                        [0.15] * 12000 + [0.0] * 2000 + [0.1] * 18000):
+            calls, output = [], []
+
+            def render(text, voice, locale, cancel, sink):
+                calls.append(text)
+                part = [0.125] if text == self.phrase else samples
+                sink((ctypes.c_float * len(part))(*part), len(part))
+
+            engine = types.SimpleNamespace(speak=render)
+            driver_module._onsets.speak(engine, self.phrase, "test", "pl", threading.Event(),
+                                        lambda p, n: output.extend(p[:n]))
+            self.assertEqual(calls, ["Uwaga. " + self.phrase, self.phrase])
+            self.assertEqual(output, [0.125])
+
+    def test_native_error_before_output_retries_the_original_once(self):
+        calls = []
+
+        def render(text, voice, locale, cancel, sink):
+            calls.append(text)
+            if text != self.phrase:
+                raise driver_module.NativeError("Błąd przed pierwszym blokiem")
+            return sink((ctypes.c_float * 1)(0.125), 1)
+
+        engine = types.SimpleNamespace(speak=render)
+        output = []
+        driver_module._onsets.speak(engine, self.phrase, "test", "pl", threading.Event(),
+                                    lambda p, n: output.extend(p[:n]))
+        self.assertEqual(calls, ["Uwaga. " + self.phrase, self.phrase])
+        self.assertEqual(output, [0.125])
+
+    def test_native_error_after_output_is_not_replayed(self):
+        calls = []
+
+        def render(text, voice, locale, cancel, sink):
+            calls.append(text)
+            part = [0.25] * 12000 + [0.0] * 9600 + [0.15] * 120
+            sink((ctypes.c_float * len(part))(*part), len(part))
+            raise driver_module.NativeError("Błąd po rozpoczęciu mowy")
+
+        engine = types.SimpleNamespace(speak=render)
+        with self.assertRaises(driver_module.NativeError):
+            driver_module._onsets.speak(engine, self.phrase, "test", "pl", threading.Event(), lambda p, n: True)
+        self.assertEqual(calls, ["Uwaga. " + self.phrase])
+
+    def test_cancellation_and_rejected_output_never_replay(self):
+        for abort in (True, False):
+            calls = []
+
+            def render(text, voice, locale, cancel, sink):
+                calls.append(text)
+                if abort:
+                    cancel.set()
+                    return
+                part = [0.25] * 12000 + [0.0] * 9600 + [0.15] * 120
+                self.assertFalse(sink((ctypes.c_float * len(part))(*part), len(part)))
+
+            engine = types.SimpleNamespace(speak=render)
+            driver_module._onsets.speak(engine, self.phrase, "test", "pl", threading.Event(), lambda p, n: False)
+            self.assertEqual(calls, ["Uwaga. " + self.phrase])
+
+
 class FakeEngine:
     calls = []
     temperatures = []
@@ -290,7 +416,7 @@ class DriverTests(unittest.TestCase):
         self.addCleanup(self.folder.cleanup)
         root = Path(self.folder.name)
         (root / "voices").mkdir()
-        for name in ("Freya", "Pippa", "Zoey", "Juniper", "Nele", "Noa"):
+        for name in ("Freya", "Pippa", "Zoey", "Juniper", "Nele", "Noa", "Rafaela"):
             (root / "voices" / (name + ".safetensors")).touch()
         for name, value in (("MODEL", root), ("available", lambda: True), ("Engine", FakeEngine), ("Processor", Processor)):
             patched = patch.object(driver_module, name, value)
@@ -330,6 +456,71 @@ class DriverTests(unittest.TestCase):
         self.driver._player.drain()
         self.assertEqual(notice.items[0]["index"], 2)
         self.assertEqual(len(done.items), 1)
+
+    def test_portuguese_desktop_count_is_a_separate_request_before_the_index(self):
+        self.driver.voice = "Rafaela"
+        with patch.object(sys.modules["languageHandler"], "getLanguage", return_value="pt_PT", create=True), \
+             patch.object(builtins, "_", lambda text: text.replace(" of ", " de "), create=True):
+            self.driver.speak(["Thunderbird", "27 de 39", commands.IndexCommand(7)])
+        wait_for(lambda: len(self.driver._player.callbacks) == 2)
+        self.assertEqual(FakeEngine.calls, [("Thunderbird", "Rafaela", "pt"), ("27 de 39", "Rafaela", "pt")])
+        self.assertFalse(notice.items)
+        self.driver._player.drain()
+        self.assertEqual([item["index"] for item in notice.items], [7])
+
+    def test_portuguese_count_split_respects_prose_voice_ui_and_language_tags(self):
+        for ui, voice, sequence, expected in (
+            ("pt_BR", "Rafaela", ["Leia", "2 de 3 capitulos"], "Leia 2 de 3 capitulos"),
+            ("pt_PT", "Rafaela", ["Thunderbird 27 de 39"], "Thunderbird 27 de 39"),
+            ("pt_PT", "Rafaela", ["27 de 39"], "27 de 39"),
+            ("en_GB", "Rafaela", ["Thunderbird", "27 de 39"], "Thunderbird 27 de 39"),
+            ("pt_PT", "Freya", ["Thunderbird", "27 de 39"], "Thunderbird 27 de 39"),
+            ("pt_PT", "Rafaela", [commands.LangChangeCommand(lang="en_GB"), "Thunderbird", "27 de 39"],
+             "Thunderbird 27 de 39"),
+        ):
+            with self.subTest(ui=ui, voice=voice, sequence=sequence), \
+                 patch.object(sys.modules["languageHandler"], "getLanguage", return_value=ui, create=True), \
+                 patch.object(builtins, "_", lambda text: text.replace(" of ", " de "), create=True):
+                FakeEngine.calls.clear()
+                self.driver.voice = voice
+                self.driver.speak(sequence)
+                wait_for(lambda: bool(self.driver._player.callbacks))
+                self.driver._player.drain()
+                self.assertEqual([call[0] for call in FakeEngine.calls], [expected])
+
+    def test_cancelling_a_portuguese_title_drops_its_position_and_index(self):
+        self.driver.voice = "Rafaela"
+        with patch.object(sys.modules["languageHandler"], "getLanguage", return_value="pt_PT", create=True), \
+             patch.object(builtins, "_", lambda text: text.replace(" of ", " de "), create=True):
+            self.driver.speak(["block", "27 de 39", commands.IndexCommand(1)])
+            self.assertTrue(FakeEngine.started.wait(2))
+            self.driver.cancel()
+            self.driver.speak(["next", "28 de 39", commands.IndexCommand(2)])
+        wait_for(lambda: len(self.driver._player.callbacks) == 2)
+        self.driver._player.drain()
+        self.assertEqual([call[0] for call in FakeEngine.calls], ["block", "next", "28 de 39"])
+        self.assertEqual([item["index"] for item in notice.items], [2])
+
+    def test_portuguese_large_position_counts_use_number_words(self):
+        self.driver.voice = "Rafaela"
+        cases = (
+            (["Thunderbird", "10 de 495"], ["Thunderbird", "10 de quatrocentos e noventa e cinco"]),
+            (["testing_documents.txt", "10 de 595"], ["testing_documents.txt", "10 de quinhentos e noventa e cinco"]),
+            (["Dropbox", "100 de 1505"], ["Dropbox", "cem de mil quinhentos e cinco"]),
+            (["Dropbox", "16 de 116"], ["Dropbox", "16 de cento e dezasseis"]),
+            (["10 de 595"], ["10 de quinhentos e noventa e cinco"]),
+            (["Leio 10 de 595 registos."], ["Leio 10 de 595 registos."]),
+            (["Dropbox", "3 de 7"], ["Dropbox", "3 de 7"]),
+        )
+        with patch.object(sys.modules["languageHandler"], "getLanguage", return_value="pt_PT", create=True), \
+             patch.object(builtins, "_", lambda text: text.replace(" of ", " de "), create=True):
+            for chunks, expected in cases:
+                with self.subTest(chunks=chunks):
+                    FakeEngine.calls.clear()
+                    self.driver.speak([*chunks, commands.IndexCommand(17)])
+                    wait_for(lambda: len(self.driver._player.callbacks) == 2)
+                    self.driver._player.drain()
+                    self.assertEqual([call[0] for call in FakeEngine.calls], expected)
 
     def test_treble_ring_is_neutral_by_default_and_remembers_each_voice(self):
         setting = next(s for s in self.driver.supportedSettings if s and s.id == "treble")
@@ -425,7 +616,7 @@ class DriverTests(unittest.TestCase):
         pcm = struct.pack("<hh", 2000, -2000) * 4
         sequence = [commands.LangChangeCommand(lang="ar"), "test"]
         with patch.object(Processor, "process", return_value=pcm), patch.object(
-                driver_module.TaggedEngines, "speak", side_effect=lambda *args: args[-1](None, 8)) as tagged:
+                driver_module.TaggedEngines, "speak", side_effect=lambda *args, **kwargs: args[-1](None, 8)) as tagged:
             self.driver.speak(sequence)
             wait_for(lambda: len(self.driver._player.callbacks) == 1)
             tagged.side_effect = None
@@ -448,6 +639,36 @@ class DriverTests(unittest.TestCase):
             self.assertEqual(self.driver._player.audio[-1], bytes(driver_module.SAMPLE_RATE // 2))
             self.driver._player.drain()
             self.assertEqual(notice.items[-1]["index"], 7)
+
+    def test_polish_sentence_starts_are_opt_in_and_skip_navigation(self):
+        setting = next(s for s in self.driver.supportedSettings if s and s.id == "polishSentenceStarts")
+        self.assertFalse(setting.defaultVal)
+        self.assertEqual(setting.label, "Full Polish sentence starts")
+        self.assertFalse(getattr(setting, "availableInSettingsRing", False))
+        self.assertFalse(self.driver.polishSentenceStarts)
+        polish = Path(self.folder.name) / "models" / "pl"
+        (polish / "voices").mkdir(parents=True)
+        for name in ("voices/Karolina.safetensors", "config.json", "tokenizer.json", "model.safetensors"):
+            (polish / name).touch()
+        self.driver.refreshLanguagePacks()
+        self.driver.voice = "Karolina"
+        phrase = PolishOnsetTests.phrase
+        self.driver.speak([phrase])
+        self.driver.polishSentenceStarts = True
+        self.driver.speak(["40", commands.IndexCommand(3), "Menu", commands.IndexCommand(4),
+                           commands.CharacterModeCommand(True), "j", commands.CharacterModeCommand(False),
+                           phrase, commands.IndexCommand(5)])
+        self.driver.volume = 0
+        self.driver.speak([phrase])
+        self.driver.volume = 100
+        self.driver.voice = "Freya"
+        self.driver.speak(["Another sentence in English."])
+        wait_for(lambda: len(self.driver._player.callbacks) == 7)
+        self.driver._player.drain()
+        self.assertEqual([x["index"] for x in notice.items], [3, 4, 5])
+        self.assertEqual([x[0] for x in FakeEngine.calls], [
+            phrase, "czterdzie\u015bci", "Menu", "jot!", "Uwaga. " + phrase, phrase, phrase, "Another sentence in English.",
+        ])
 
     def test_startup_cleanup_follows_trim_setting_and_explicit_breaks(self):
         for trim, sequence, expected in (
@@ -489,6 +710,32 @@ class DriverTests(unittest.TestCase):
         wait_for(lambda: self.driver.backendStatus != "starting")
         self.assertEqual(self.driver.backendStatus, "cpu")
 
+    def test_norwegian_single_words_do_not_use_high_variation(self):
+        norwegian = Path(self.folder.name) / "models" / "no"
+        (norwegian / "voices").mkdir(parents=True)
+        (norwegian / "voices" / "Hanne.safetensors").touch()
+        for name in ("config.json", "tokenizer.json", "model.q8.gguf"):
+            (norwegian / name).touch()
+        self.driver.refreshLanguagePacks()
+        self.driver.voice = "Hanne"
+        self.driver.voiceVariation = "more"
+        self.driver.speak(["blank", commands.IndexCommand(2), "Tom!",
+                           commands.IndexCommand(3), "tom linje",
+                           commands.IndexCommand(4), "next",
+                           commands.IndexCommand(5), "78"])
+        wait_for(lambda: len(self.driver._player.callbacks) == 5)
+        self.driver._player.drain()
+        self.assertEqual(FakeEngine.calls, [(word, "Hanne", "no") for word in
+                                          ("blank", "Tom!", "tom linje", "next", "78")])
+        self.assertEqual([item["index"] for item in notice.items], [2, 3, 4, 5])
+        self.assertEqual(FakeEngine.temperatures, [0.3, 0.7, 0.3, 0.7])
+        self.assertEqual(self.driver.voiceVariation, "more")
+
+        self.driver.voiceVariation = "less"
+        self.driver.speak(["blank"])
+        wait_for(lambda: len(FakeEngine.calls) == 6)
+        self.assertEqual(FakeEngine.temperatures[-1], 0.1)
+
     def test_backend_status_distinguishes_gpu_and_cpu_fallback(self):
         class CpuFallback(FakeEngine):
             def __init__(self, use_gpu=False, gpu_adapter="", model=None, locale="en", *, on_gpu_checked=None):
@@ -525,6 +772,7 @@ class DriverTests(unittest.TestCase):
               patch.object(driver_module, "GPU_STARTUP_TIMEOUT", 0.15),
               patch.object(driver_module, "Engine", SlowGpu),
               patch.object(runtime, "_GPU_STARTUP_QUARANTINED", threading.Event()),
+              patch.object(runtime, "_GPU_RETIRED_WORKERS", set(), create=True),
               patch.object(driver_module._settings, "use_gpu", return_value=True)):
             driver = driver_module.SynthDriver()
             original_worker = driver._worker
@@ -537,6 +785,7 @@ class DriverTests(unittest.TestCase):
                 self.assertTrue(original_worker.is_alive())
                 self.assertEqual(driver.backendStatus, "cpu-fallback")
                 self.assertEqual(attempts, [True, False])
+                self.assertFalse(runtime.prepare_gpu_retry(""))
                 driver._player.drain()
                 self.assertEqual([row["index"] for row in notice.items], [8])
                 self.assertEqual([call[0] for call in FakeEngine.calls], ["after timeout"])
@@ -550,6 +799,17 @@ class DriverTests(unittest.TestCase):
                     wait_for(lambda: replacement.backendStatus != "starting")
                     self.assertEqual(attempts, [True, False, False])
                     self.assertEqual(replacement.backendStatus, "cpu-fallback")
+                finally:
+                    replacement.terminate()
+                self.assertTrue(runtime.prepare_gpu_retry(""))
+                replacement = driver_module.SynthDriver()
+                try:
+                    replacement.speak(["after retry", commands.IndexCommand(9)])
+                    wait_for(lambda: len(replacement._player.callbacks) == 2)
+                    replacement._player.drain()
+                    self.assertEqual(attempts, [True, False, False, True])
+                    self.assertEqual(replacement.backendStatus, "gpu")
+                    self.assertEqual([row["index"] for row in notice.items], [8, 9])
                 finally:
                     replacement.terminate()
             finally:
@@ -664,9 +924,9 @@ class DriverTests(unittest.TestCase):
         wait_for(lambda: len(self.driver._player.callbacks) == 4)
         self.driver._player.drain()
         self.assertEqual(FakeEngine.calls, [("'\u0105?", "Karolina", "pl"), ("e\u0144!!", "Karolina", "pl"),
-            ("i!", "Karolina", "pl"), ("e z ogonkiem!", "Karolina", "pl"), ("i mam \u0105", "Karolina", "pl"), ("i", "Karolina", "pl")])
+            ("i!", "Karolina", "pl"), ("e z ogonkiem!", "Karolina", "pl"), ("i mam \u0105", "Karolina", "pl"), ("i!", "Karolina", "pl")])
         self.assertEqual([item["index"] for item in notice.items], [2, 3, 4])
-        self.assertEqual(FakeEngine.temperatures, [0.3, 0.7])
+        self.assertEqual(FakeEngine.temperatures, [0.3, 0.7, 0.3])
         self.assertEqual(self.driver.voice, "Freya")
 
     def test_arabic_letter_names_in_typing_echo_and_spelling_preserve_prose_and_indexes(self):
@@ -679,21 +939,25 @@ class DriverTests(unittest.TestCase):
         self.driver.voice = "Asma"
         raw, decomposed = "\u0623", "\u0627\u0654"
         taa, alif = "\u0629", "\u0649"
-        phrase = "\u0623\u0633\u062a\u0627\u0630 \u0645\u062f\u0631\u0633\u0629 \u062d\u062a\u0649"
+        line = "\u0621"
+        phrase = "\u0623\u0633\u062a\u0627\u0630 \u0645\u062f\u0631\u0633\u0629 \u062d\u062a\u0649 \u0634\u064a\u0621"
         hamza_name = "\u0647\u064e\u0645\u0652\u0632\u064e\u0629 \u0641\u064e\u0648\u0652\u0642\u064e \u0627\u0644\u0623\u064e\u0644\u0650\u0641!"
         taa_name = "\u062a\u064e\u0627\u0621\u0652 \u0645\u064e\u0631\u0652\u0628\u064f\u0648\u0637\u064e\u0629!"
         alif_name = "\u0623\u064e\u0644\u0650\u0641\u0652 \u0645\u064e\u0642\u0652\u0635\u064f\u0648\u0631\u064e\u0629!"
+        line_name = "\u0647\u064e\u0645\u0652\u0632\u064e\u0629 \u0639\u064e\u0644\u064e\u0649 \u0627\u0644\u0633\u0651\u064e\u0637\u0652\u0631!"
         self.driver.speak([raw, commands.IndexCommand(1), commands.CharacterModeCommand(True),
                            decomposed, commands.CharacterModeCommand(False), commands.IndexCommand(2),
                            taa, commands.IndexCommand(3), alif, commands.IndexCommand(4),
                            commands.CharacterModeCommand(True), taa, commands.IndexCommand(5),
                            alif, commands.CharacterModeCommand(False), commands.IndexCommand(6),
-                           phrase, commands.IndexCommand(7)])
-        wait_for(lambda: len(self.driver._player.callbacks) == 8)
+                           phrase, commands.IndexCommand(7), line, commands.IndexCommand(8),
+                           commands.CharacterModeCommand(True), line, commands.CharacterModeCommand(False),
+                           commands.IndexCommand(9)])
+        wait_for(lambda: len(self.driver._player.callbacks) == 10)
         self.driver._player.drain()
         self.assertEqual(FakeEngine.calls, [(text, "Asma", "ar") for text in
-                         (hamza_name, hamza_name, taa_name, alif_name, taa_name, alif_name, phrase)])
-        self.assertEqual([item["index"] for item in notice.items], list(range(1, 8)))
+                         (hamza_name, hamza_name, taa_name, alif_name, taa_name, alif_name, phrase, line_name, line_name)])
+        self.assertEqual([item["index"] for item in notice.items], list(range(1, 10)))
 
     def test_character_names_do_not_apply_to_a_language_that_failed_to_load(self):
         polish = Path(self.folder.name) / "models" / "pl"
@@ -974,14 +1238,29 @@ class DriverTests(unittest.TestCase):
                            ("No Swedish pack", "Freya", "en"), ("Back", "Freya", "en")])
         self.assertEqual(self.driver.voice, "Freya")
 
-    def _arabic_pack(self):
+    def _arabic_pack(self, voice="Asma"):
         model = Path(self.folder.name) / "models" / "ar"
         (model / "voices").mkdir(parents=True)
-        (model / "voices" / "Asma.safetensors").touch()
+        (model / "voices" / (voice + ".safetensors")).touch()
         for name in ("config.json", "tokenizer.json", "model.q8.gguf"):
             (model / name).touch()
         self.driver.refreshLanguagePacks()
         return model
+
+    def test_reading_fallback_uses_distinct_scripts_or_an_explicit_tag(self):
+        route = driver_module.route_fallback
+        language = driver_module.language
+        for primary, fallback, word in (
+            ("sv", "ja", "\u3053\u3093\u306b\u3061\u306f"),
+            ("fr", "hi", "\u0928\u092e\u0938\u094d\u0924\u0947"),
+            ("pl", "ko", "\uc548\ub155\ud558\uc138\uc694"),
+        ):
+            self.assertEqual(list(route([("text", word)], primary, fallback, language)), [("fallback", word)])
+        self.assertEqual(list(route([("text", "Guten Morgen")], "en", "de", language)),
+                         [("text", "Guten Morgen")])
+        tagged = [("language", "de-DE"), ("text", "Guten Morgen")]
+        self.assertEqual(list(route(tagged, "en", "de", language)),
+                         [("language", "de-DE"), ("fallback", "Guten Morgen")])
 
     def test_mixed_arabic_english_keeps_two_engines_and_indexes(self):
         model = self._arabic_pack()
@@ -999,6 +1278,30 @@ class DriverTests(unittest.TestCase):
         self.assertEqual([row["index"] for row in notice.items], [4])
         self.assertEqual(self.driver.voice, "Asma")
 
+    def test_english_desktop_label_with_arabic_fallback_routes_once(self):
+        (Path(self.folder.name) / "voices" / "Edwin.safetensors").touch()
+        self._arabic_pack("Zainab")
+        self.driver.voice = "Zainab"
+        self.driver._fallbackVoice = "Edwin"
+        self.driver.speak(["Game Board", commands.IndexCommand(9)])
+        wait_for(lambda: len(self.driver._player.callbacks) == 2)
+        self.driver._player.drain()
+        self.assertEqual(FakeEngine.calls, [("Game Board", "Edwin", "en")])
+        self.assertEqual([item["index"] for item in notice.items], [9])
+
+    def test_arabic_character_mode_uses_reading_fallback_without_changing_primary(self):
+        self._arabic_pack()
+        self.driver._fallbackVoice = "Asma"
+        self.driver.speak([commands.CharacterModeCommand(True), "\u0623", commands.IndexCommand(1),
+                           "A", commands.IndexCommand(2), commands.CharacterModeCommand(False)])
+        wait_for(lambda: len(self.driver._player.callbacks) == 3)
+        self.driver._player.drain()
+        self.assertEqual([(voice, locale) for _, voice, locale in FakeEngine.calls],
+                         [("Asma", "ar"), ("Freya", "en")])
+        self.assertEqual(FakeEngine.calls[0][0], driver_module.character_prompt("\u0623", "ar"))
+        self.assertEqual([item["index"] for item in notice.items], [1, 2])
+        self.assertEqual(self.driver.voice, "Freya")
+
     def test_unavailable_fallback_pack_does_not_replace_the_primary_voice(self):
         self._arabic_pack()
         self.driver.voice = "Asma"
@@ -1006,6 +1309,86 @@ class DriverTests(unittest.TestCase):
         self.driver.speak(["Windows", commands.IndexCommand(7)])
         wait_for(lambda: len(self.driver._player.callbacks) == 2)
         self.assertEqual(FakeEngine.calls, [("Windows", "Asma", "ar")])
+
+    def test_reading_fallback_coexists_with_tagged_mappings(self):
+        (Path(self.folder.name) / "voices" / "Coralie.safetensors").touch()
+        self._arabic_pack()
+        self.driver.setFallbackVoice("Asma")
+        self.driver.setTaggedVoices({"fr": "Coralie"})
+        self.driver.speak([commands.CharacterModeCommand(True), "\u0623", commands.IndexCommand(3),
+                           commands.CharacterModeCommand(False), commands.LangChangeCommand(lang="fr_FR"),
+                           "Bonjour", commands.IndexCommand(4)])
+        wait_for(lambda: len(self.driver._player.callbacks) == 3)
+        self.driver._player.drain()
+        self.assertEqual([(voice, locale) for _, voice, locale in FakeEngine.calls],
+                         [("Asma", "ar"), ("Coralie", "fr")])
+        self.assertEqual([item["index"] for item in notice.items], [3, 4])
+
+    def test_arabic_alternate_can_share_vulkan_without_changing_primary(self):
+        self._arabic_pack()
+        opens = []
+
+        class RecordingEngine(FakeEngine):
+            def __init__(self, use_gpu=False, locale="en", **kwargs):
+                opens.append((locale, use_gpu))
+                super().__init__(use_gpu=use_gpu, locale=locale, **kwargs)
+
+        for gpu in (True, False):
+            for tagged in (True, False):
+                with self.subTest(gpu=gpu, tagged=tagged):
+                    opens.clear()
+                    with (patch.dict(config.conf, {"phononLocalEngine": {"useGpu": gpu}}),
+                          patch.object(driver_module, "Engine", RecordingEngine)):
+                        candidate = driver_module.SynthDriver()
+                        try:
+                            if tagged:
+                                candidate.setTaggedVoices({"ar": "Asma"})
+                            else:
+                                candidate.setFallbackVoice("Asma")
+                            for index in range(2):
+                                candidate.speak([commands.LangChangeCommand(lang="ar" if tagged else None),
+                                                 commands.CharacterModeCommand(True), "\u0645", commands.IndexCommand(index)])
+                                wait_for(lambda: len(candidate._player.callbacks) == 2)
+                                candidate._player.drain()
+                            self.assertEqual(opens, [("en", gpu), ("ar", gpu)])
+                            self.assertEqual(candidate.voice, "Freya")
+                        finally:
+                            candidate.terminate()
+
+    def test_non_arabic_fallback_gets_the_single_vulkan_alternate(self):
+        for code, voice in (("ja", "Haruka"), ("sv", "Maja"), ("nl", "Maarten")):
+            model = Path(self.folder.name) / "models" / code
+            (model / "voices").mkdir(parents=True)
+            (model / "voices" / (voice + ".safetensors")).touch()
+            for name in ("config.json", "tokenizer.json", "model.q8.gguf"):
+                (model / name).touch()
+        self.driver.refreshLanguagePacks()
+        opens = []
+
+        class RecordingEngine(FakeEngine):
+            def __init__(self, use_gpu=False, locale="en", **kwargs):
+                opens.append((locale, use_gpu))
+                super().__init__(use_gpu=use_gpu, locale=locale, **kwargs)
+
+        with (patch.dict(config.conf, {"phononLocalEngine": {"useGpu": True}}),
+              patch.object(driver_module, "Engine", RecordingEngine)):
+            candidate = driver_module.SynthDriver()
+            try:
+                candidate.setFallbackVoice("Haruka")
+                candidate.setTaggedVoices({"sv": "Maja", "ja": "Haruka", "nl": "Maarten"})
+                for index, (code, text) in enumerate((
+                    ("sv", "Hej"), ("ja", "\u3053\u3093\u306b\u3061\u306f"),
+                    ("sv", "Hej igen"), ("nl", "Hallo"), ("sv", "Hej igen"),
+                    ("ja", "\u3053\u3093\u306b\u3061\u306f"),
+                )):
+                    candidate.speak([commands.LangChangeCommand(lang=code), text, commands.IndexCommand(index)])
+                    wait_for(lambda: len(candidate._player.callbacks) == 2)
+                    candidate._player.drain()
+                    self.assertEqual(notice.items[-1]["index"], index)
+                self.assertEqual(opens, [("en", True), ("sv", False), ("ja", True), ("nl", False), ("sv", False)])
+                self.assertEqual(candidate.voice, "Freya")
+            finally:
+                candidate.terminate()
 
     def test_failed_fallback_model_does_not_retry_on_each_word(self):
         arabic_model = self._arabic_pack()

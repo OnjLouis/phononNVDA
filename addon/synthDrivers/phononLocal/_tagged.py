@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Bounded CPU model cache for opt-in tagged speech."""
+"""Bounded alternate model cache for language routing."""
 from collections import OrderedDict
 import ctypes as c
 from dataclasses import dataclass, field
@@ -25,6 +25,8 @@ class _Request:
     text: str
     temperature: float
     epoch: threading.Event
+    allow_gpu: bool = False
+    retain_model: object = None
     ready: threading.Event = field(default_factory=threading.Event)
     done: threading.Event = field(default_factory=threading.Event)
     abandoned: threading.Event = field(default_factory=threading.Event)
@@ -52,8 +54,9 @@ class _Request:
 class TaggedEngines:
     """One worker owns all alternate handles, including in-flight opens."""
 
-    def __init__(self, open_engine):
+    def __init__(self, open_engine, *, open_accelerated=None):
         self._open = open_engine
+        self._open_accelerated = open_accelerated
         self._condition = threading.Condition()
         self._pending = None
         self._active = None
@@ -64,9 +67,10 @@ class TaggedEngines:
         self._thread = threading.Thread(target=self._run, name="Phonon tagged speech", daemon=True)
         self._thread.start()
 
-    def speak(self, target, text, temperature, epoch, sink):
+    def speak(self, target, text, temperature, epoch, sink, *, allow_gpu=False, retain_model=None):
         model, voice, locale = target
-        job = _Request(model, locale, voice, text, temperature, epoch)
+        job = _Request(model, locale, voice, text, temperature, epoch,
+                       allow_gpu=allow_gpu, retain_model=retain_model)
         with self._condition:
             if self._closed or epoch.is_set():
                 return False
@@ -156,9 +160,14 @@ class TaggedEngines:
                         raise NativeError("Tagged Phonon model is unavailable")
                     if job.model not in models:
                         if len(models) == ALTERNATE_LIMIT:
-                            models.popitem(last=False)[1].close()
+                            evict = next(key for key in models if key != job.retain_model)
+                            models.pop(evict).close()
                         try:
-                            models[job.model] = self._open(job.model, job.locale)
+                            # Leave room for the primary model: only one cached alternate uses Vulkan.
+                            can_accelerate = job.allow_gpu and self._open_accelerated and not any(
+                                engine.backend == "GPU (Vulkan)" for engine in models.values())
+                            open_engine = self._open_accelerated if can_accelerate else self._open
+                            models[job.model] = open_engine(job.model, job.locale)
                         except (OSError, NativeError):
                             unavailable.add(job.model)
                             log.warning("Phonon could not load a tagged language model; using the main voice.")

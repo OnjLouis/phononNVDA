@@ -4,12 +4,15 @@ import ctypes as C
 import os
 from pathlib import Path
 import platform
+import re
 import sys
 import tempfile
 import threading
 
 from logHandler import log
 from . import _imports, _language_packs
+from ._status_numbers import prompt as status_number_prompt
+from ._key_names import key_name
 from ._voice_languages import LANGUAGES as VOICE_LOCALES, MODEL_GROUPS, normalise
 
 SAMPLE_RATE = 24000
@@ -29,10 +32,16 @@ BIN = Path(__file__).resolve().parent / "bin"
 WINDOWS = sys.platform == "win32"
 LINUX = sys.platform == "linux"
 NATIVE_LIBRARY = BIN / ("libptts_ffi.so" if LINUX else "ptts_ffi.dll")
+ARM_WORKER = BIN / "arm64" / "phononNvdaHost.exe"
+ARM_CPU = "CPU (ARM64)"
 FRAME = C.CFUNCTYPE(C.c_bool, C.POINTER(C.c_float), C.c_size_t, C.c_void_p)
 ADAPTER = C.CFUNCTYPE(None, C.c_void_p, C.c_char_p, C.c_void_p)
 ADAPTER_ID_BYTES = 16
 _EMPTY_SPEECH = "nothing to synthesize: the text is empty"
+_PORTUGUESE_SENTENCE_DIGIT = re.compile(
+    r"\b[0-9]+[^\S\r\n]+(?i:de)[^\S\r\n]+[0-9]+\b"
+    r"|(\A\s*|(?<!\S)[^\W\d_]+[^\S\r\n]+)([0-9])(?=\.(?:\s|$)|\s*$)"
+)
 _VULKAN_FAILURE_CODES = ("ERROR_DEVICE_LOST", "ERROR_OUT_OF_DEVICE_MEMORY", "ERROR_OUT_OF_HOST_MEMORY")
 _DLL = None
 _DLL_LOCK = threading.Lock()
@@ -40,14 +49,36 @@ _VULKAN = None
 _GPU_INIT_LOCK = threading.Lock()
 _GPU_UNAVAILABLE = set()
 _GPU_STARTUP_QUARANTINED = threading.Event()
+_GPU_STARTUP_STATE_LOCK = threading.Lock()
+_GPU_RETIRED_WORKERS = set()
 
 
 def gpu_startup_allowed():
     return not _GPU_STARTUP_QUARANTINED.is_set()
 
 
-def quarantine_gpu_startup():
-    _GPU_STARTUP_QUARANTINED.set()
+def quarantine_gpu_startup(worker):
+    with _GPU_STARTUP_STATE_LOCK:
+        _GPU_RETIRED_WORKERS.intersection_update({old for old in _GPU_RETIRED_WORKERS if old.is_alive()})
+        _GPU_RETIRED_WORKERS.add(worker)
+        _GPU_STARTUP_QUARANTINED.set()
+
+
+def prepare_gpu_retry(adapter):
+    """Clear a completed GPU failure for a user-requested synth reload."""
+    if not _GPU_INIT_LOCK.acquire(blocking=False):
+        return False
+    try:
+        with _GPU_STARTUP_STATE_LOCK:
+            # The old worker can still be freeing a handle after releasing the init lock.
+            if any(worker.is_alive() for worker in _GPU_RETIRED_WORKERS):
+                return False
+            _GPU_RETIRED_WORKERS.clear()
+            _GPU_UNAVAILABLE.difference_update({key for key in _GPU_UNAVAILABLE if key[1] == adapter})
+            _GPU_STARTUP_QUARANTINED.clear()
+            return True
+    finally:
+        _GPU_INIT_LOCK.release()
 
 
 def _vulkan_loader():
@@ -88,11 +119,43 @@ def available():
         path.is_file() for path in (NATIVE_LIBRARY, MODEL / "config.json", MODEL / "tokenizer.json", MODEL / "model.safetensors"))
 
 
+def arm_worker():
+    if WINDOWS and all(path.is_file() for path in (
+        ARM_WORKER, ARM_WORKER.with_name("ptts_ffi.dll"), ARM_WORKER.with_name("libunwind.dll"),
+    )):
+        from ._arm_runtime import is_native_arm_host
+        if is_native_arm_host():
+            return ARM_WORKER
+    return None
+
+
+def cpu_mode(backend):
+    if backend == ARM_CPU:
+        return "arm64"
+    if WINDOWS and backend == "CPU":
+        from ._arm_runtime import native_machine, MACHINE_ARM64, MACHINE_X64
+        return {MACHINE_ARM64: "x64-on-arm64", MACHINE_X64: "x64"}.get(native_machine())
+    return None
+
+
 def language(code):
     value = (code or "en").replace("-", "_").split("_", 1)[0].lower()
     if value == "nb":
         value = "no"
     return value if value in LANGUAGES else "en"
+
+
+def _portuguese_number_prompt(text):
+    # The model can add a scale word to a bare final digit, even when it adds
+    # the full stop itself. The first alternative preserves positional counts.
+    def spell(match):
+        prefix, digit = match.groups()
+        if digit is None or prefix.strip().isupper():
+            return match[0]
+        return prefix + key_name(digit, "pt", None)
+
+    rewritten = _PORTUGUESE_SENTENCE_DIGIT.sub(spell, text)
+    return rewritten if len(rewritten) <= MAX_INPUT else text
 
 
 def language_models(root):
@@ -145,13 +208,30 @@ def _library():
             function = getattr(library, name, None)
             if function is not None:
                 function.restype, function.argtypes = C.c_bool, arguments
+        formatter = getattr(library, "ptts_format_english_notation", None)
+        if formatter is not None:
+            formatter.restype = C.c_size_t
+            formatter.argtypes = [C.c_char_p, C.c_size_t, C.c_bool, C.c_void_p, C.c_size_t]
         # The DLL's shared worker pool outlives individual model handles.
         _DLL = library
         return library
 
 
+def format_english_notation(text, british):
+    try:
+        formatter = getattr(_library(), "ptts_format_english_notation", None)
+    except OSError:
+        return text
+    if formatter is None:
+        return text
+    data = text.encode("utf-8")
+    output = C.create_string_buffer(256)
+    length = formatter(data, len(data), british, output, len(output))
+    return output.raw[:length].decode("utf-8") if length else text
+
+
 def gpu_adapters():
-    if not WINDOWS or not supported() or not gpu_startup_allowed():
+    if not WINDOWS or not supported() or not gpu_startup_allowed() or arm_worker():
         return []
     _vulkan_loader()
     library = _library()
@@ -210,6 +290,24 @@ class Engine:
         if not supported():
             raise NativeError("Phonon requires a supported 64-bit processor.")
         try:
+            arm = arm_worker()
+            if arm:
+                from ._arm_runtime import Runtime
+                if on_gpu_checked is not None and not on_gpu_checked():
+                    raise NativeError("Phonon ARM startup was cancelled.")
+                on_gpu_checked = None
+                use_gpu = False
+                transport = None
+                try:
+                    transport = self._dll = Runtime(arm)
+                    self._open(model, UNIT_CPU)
+                except (OSError, NativeError) as error:
+                    if transport is not None:
+                        transport.close()
+                    log.info("Phonon ARM CPU unavailable; using the existing CPU runtime: %s", error)
+                else:
+                    self.backend = ARM_CPU
+                    return
             self._dll = _library()
             if use_gpu and WINDOWS and gpu_startup_allowed():
                 with _GPU_INIT_LOCK:
@@ -320,7 +418,11 @@ class Engine:
             if not self._select_import("phonon-draft", draft):
                 raise NativeError("Phonon could not preview the selected voice.")
         code = language(locale)
-        if code == "en":
+        if WINDOWS:
+            text = status_number_prompt(text, code, VOICE_LOCALES.get(normalise(voice), locale))
+        if code == "pt":
+            text = _portuguese_number_prompt(text)
+        elif code == "en":
             region = (locale or "").replace("_", "-").lower()
             if region == "en-gb" or (region == "en" and VOICE_LOCALES.get(normalise(voice)) == "en_GB"):
                 code = "en-gb"

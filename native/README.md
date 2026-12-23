@@ -71,6 +71,20 @@ data, playback or the C API. Run the preprocessor tests before packaging.
 Apply `ptts-british-english.patch` afterward for the `en-gb` normalization
 profile. Ship it with the matching driver; the old engine does not accept
 the regional profile.
+Then apply `ptts-english-cardinals.patch` to normalize ordinary English whole
+numbers inside phrases, including British four-digit numbers with a short
+remainder. Structured numbers keep their existing rules.
+
+Then apply `ptts-upstream-english-482.patch` followed by
+`ptts-upstream-english-482-order.patch`. The first backports
+[Gradium PR 482](https://github.com/gradium-ai/xn-ptts/pull/482)
+(MIT OR Apache-2.0). The second keeps the local cardinal rule from
+consuming inputs that these upstream English rules need as digits.
+On Windows NVDA, also apply `ptts-nvda-host-notation.patch`. It exposes the
+same text formatter without opening a model. The NVDA speech filter uses it
+on short English fragments that NVDA would otherwise expand into symbol
+names before the synth sees them. The driver still loads older DLLs without
+that optional export; the filter leaves their text alone.
 
 Build `ptts-ffi` in release mode with a Rust Windows toolchain. This candidate
 uses Rust 1.98.0's `x86_64-pc-windows-gnullvm` toolchain and LLVM-MinGW, with
@@ -82,10 +96,17 @@ Enable `vulkan-adapters` when building `ptts-ffi` to include the adapter API.
 
 ## Linux LINDA
 
-The Linux edition uses the unpatched [xn-ptts 0.8.5](https://github.com/gradium-ai/xn-ptts/tree/8ca8cb0bb553eea63c2fa5c14646beffa6b67086)
-CPU runtime. Build `ptts-ffi` with `cargo build --locked --release -p ptts-ffi`
-and `-C target-cpu=x86-64` on x86-64 Linux. The release was built on Debian 13
-and needs glibc 2.39 or newer. Package `libptts_ffi.so` and the Linux build of
+The Linux edition uses the [xn-ptts 0.8.5](https://github.com/gradium-ai/xn-ptts/tree/8ca8cb0bb553eea63c2fa5c14646beffa6b67086)
+CPU runtime. From `native/linux`, apply `ptts-english-reading.patch`,
+`ptts-british-english.patch`, `ptts-english-cardinals.patch` and
+`ptts-english-sterling-v085.patch` in that order. These patches match the
+Linux upstream revision; the Windows patches target a different layout.
+Then apply `../ptts-upstream-english-482.patch` and
+`../ptts-upstream-english-482-order.patch` from the same runtime source root.
+Before packaging, check that `english_sterling_preserves_the_exact_amount`
+actually runs and passes. Use `cargo build --locked --release -p ptts-ffi`
+with `-C target-cpu=x86-64` and a linker targeting glibc 2.39.
+Package `libptts_ffi.so` and the Linux build of
 Sonic as `libsonic.so` instead of the Windows DLLs. Use the LINDA manual and
 `platforms = linux` in the manifest. For this target, use the notices in
 `native/Native-Dependencies-Linux.txt` as the package's

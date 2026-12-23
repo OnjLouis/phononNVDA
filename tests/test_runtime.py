@@ -107,6 +107,48 @@ class RuntimeTests(unittest.TestCase):
                 self.engine.speak("105", voice, locale, threading.Event(), lambda *a: True)
                 native.assert_called_once_with(1, expected)
 
+    def test_english_numbers_are_left_to_the_native_locale_rules(self):
+        source = "Day 356, week 52 of 2026, remaining days 9."
+        for locale in ("en_GB", "en_US", "de", "sv"):
+            with self.subTest(locale=locale), \
+                 patch.object(self.engine._dll, "ptts_speak", wraps=self.engine._dll.ptts_speak) as native:
+                self.engine.speak(source, "Freya", locale, threading.Event(), lambda *a: True)
+                self.assertEqual(native.call_args.args[1], source.encode("utf-8"))
+
+    def test_portuguese_sentence_ending_digits_are_spoken_as_words(self):
+        for source, expected in (
+            ("Mentor virou 5.", "Mentor virou cinco."),
+            ("Mentor virou 3", "Mentor virou tr\u00eas"),
+            ("A resposta \u00e9 7.", "A resposta \u00e9 sete."),
+            ("Nuno joga a pe\u00e7a 3. Nuno perde 1 ponto, tem agora 6.",
+             "Nuno joga a pe\u00e7a tr\u00eas. Nuno perde 1 ponto, tem agora seis."),
+            ("3.", "tr\u00eas."),
+            ("Mentor virou 3!", "Mentor virou 3!"),
+            ("Andar 3.5.", "Andar 3.5."),
+            ("Total 1.234.", "Total 1.234."),
+            ("Custa R$ 3.", "Custa R$ 3."),
+            ("Custa 3,25.", "Custa 3,25."),
+            ("Modelo X-3.", "Modelo X-3."),
+            ("USD 3.", "USD 3."),
+            ("Penso em 3 pessoas", "Penso em 3 pessoas"),
+            ("Thunderbird  27 de 39", "Thunderbird  27 de 39"),
+            ("Google Chrome 4 de 12", "Google Chrome 4 de 12"),
+            ("Dropbox  3 de 7", "Dropbox  3 de 7"),
+            ("3 DE 7. Mentor virou 5.", "3 DE 7. Mentor virou cinco."),
+        ):
+            for locale in ("pt_BR", "pt-PT", "pt"):
+                with self.subTest(locale=locale, source=source), \
+                     patch.object(self.engine._dll, "ptts_speak", wraps=self.engine._dll.ptts_speak) as native:
+                    self.engine.speak(source, "Rafaela", locale, threading.Event(), lambda *a: True)
+                    self.assertEqual(native.call_args.args[1], expected.encode("utf-8"))
+
+    def test_portuguese_number_workaround_does_not_touch_other_languages(self):
+        for locale in sorted(runtime.LANGUAGES - {"pt"}) + ["en_GB", "en_US"]:
+            with self.subTest(locale=locale), \
+                 patch.object(self.engine._dll, "ptts_speak", wraps=self.engine._dll.ptts_speak) as native:
+                self.engine.speak("Mentor virou 3.", "Rafaela", locale, threading.Event(), lambda *a: True)
+                self.assertEqual(native.call_args.args[1], b"Mentor virou 3.")
+
     def test_temperature_uses_the_handle_and_rejects_native_failure(self):
         with patch.object(self.engine._dll, 'ptts_set_temperature', return_value=True, create=True) as set_value:
             self.engine.set_temperature(0.7)
@@ -243,6 +285,21 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(dll.adapter_ids, [b"\xab" * 16, b"\xcd" * 16])
         self.assertEqual((first.backend, second.backend), ("CPU", "GPU (Vulkan)"))
         self.assertEqual(second.gpu_name, "Fixture GPU")
+
+    def test_manual_retry_clears_only_the_selected_adapter_after_native_setup(self):
+        adapter, other = "ab" * 16, "cd" * 16
+        other_failure = (runtime.MODEL, other)
+        runtime._GPU_UNAVAILABLE.add(other_failure)
+        dll = InitializingDLL(handles=(0, 1, 2))
+        first, _ = self.open(dll, gpu=True, adapter=adapter)
+        self.assertEqual(first.backend, "CPU")
+        with runtime._GPU_INIT_LOCK:
+            self.assertFalse(runtime.prepare_gpu_retry(adapter))
+        self.assertIn((runtime.MODEL, adapter), runtime._GPU_UNAVAILABLE)
+        self.assertTrue(runtime.prepare_gpu_retry(adapter))
+        retried, _ = self.open(dll, gpu=True, adapter=adapter)
+        self.assertEqual(retried.backend, "GPU (Vulkan)")
+        self.assertEqual(runtime._GPU_UNAVAILABLE, {other_failure})
 
 
 if __name__ == '__main__': unittest.main()

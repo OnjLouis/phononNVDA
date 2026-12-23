@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Prepare bounded requests without changing NVDA's command ordering."""
+import builtins
 import re
 import unicodedata
 
 from speech.commands import BreakCommand, CharacterModeCommand, EndUtteranceCommand, IndexCommand, PitchCommand, LangChangeCommand
+from ._imports import is_imported
 from ._key_names import key_name
-from ._runtime import MAX_INPUT
+from ._runtime import MAX_INPUT, language
 
 
 _HAMZA_ABOVE_ALIF = "\u0623"
@@ -16,6 +18,7 @@ _HAMZA_ABOVE_ALIF_NAME = "\u0647\u064e\u0645\u0652\u0632\u064e\u0629 \u0641\u064
 _LETTER_PROMPTS = {
     # Some short written names still cause run-ons; use the tested prompt variants.
     "ar": {_HAMZA_ABOVE_ALIF: _HAMZA_ABOVE_ALIF_NAME,
+           "\u0621": "\u0647\u064e\u0645\u0652\u0632\u064e\u0629 \u0639\u064e\u0644\u064e\u0649 \u0627\u0644\u0633\u0651\u064e\u0637\u0652\u0631!",
            "\u0629": "\u062a\u064e\u0627\u0621\u0652 \u0645\u064e\u0631\u0652\u0628\u064f\u0648\u0637\u064e\u0629!",
            "\u0649": "\u0623\u064e\u0644\u0650\u0641\u0652 \u0645\u064e\u0642\u0652\u0635\u064f\u0648\u0631\u064e\u0629!",
            "\u062f": "\u062f\u064e\u0627\u0644\u0652!", "\u0645": "\u0645\u0650\u064a\u0645\u0652!"},
@@ -61,13 +64,22 @@ _MODIFIERS = ("shift", "control", "ctrl", "alt", "windows", "win", "nvda")
 _CONTROL_NAME = "Control"
 _CONTROL_ABBREVIATION = re.compile(r"(?<!\S)([\[(]?)ctrl([\])]?[.,;:!?]?)(?!\S|\s*\+)", re.IGNORECASE)
 _LATIN_LANGUAGES = frozenset({"en", "fr", "de", "es", "pt", "fi", "it", "no", "nl", "pl", "sv"})
+_LANGUAGE_SCRIPTS = {"ar": "ARABIC", "hi": "DEVANAGARI", "ja": "JAPANESE", "ko": "HANGUL"}
 _WEB_TOKEN = re.compile(r"(?:https?://|www\.)\S+|(?<!\S)[\w.+-]+@[\w.-]+\.[a-z]{2,}", re.IGNORECASE)
+_POSITION_TEMPLATE = "{number} of {total}"
+_PT_TEENS = ("dez", "onze", "doze", "treze", "catorze", "quinze",
+             "dezasseis", "dezassete", "dezoito", "dezanove")
+_PT_TENS = ("", "", "vinte", "trinta", "quarenta", "cinquenta",
+            "sessenta", "setenta", "oitenta", "noventa")
+_PT_HUNDREDS = ("", "cento", "duzentos", "trezentos", "quatrocentos", "quinhentos",
+                "seiscentos", "setecentos", "oitocentos", "novecentos")
+_PT_BR_TEENS = {14: "quatorze", 16: "dezesseis", 17: "dezessete", 19: "dezenove"}
+_LARGE_POSITION_TOTAL = 100
+_MAX_POSITION_DIGITS = 6
 
 
 def _script(language):
-    if language == "ar":
-        return "ARABIC"
-    return "LATIN" if language in _LATIN_LANGUAGES else None
+    return "LATIN" if language in _LATIN_LANGUAGES else _LANGUAGE_SCRIPTS.get(language)
 
 
 def _script_runs(text, primary, fallback, default):
@@ -75,6 +87,8 @@ def _script_runs(text, primary, fallback, default):
         for index, char in enumerate(segment):
             if char.isalpha():
                 script = unicodedata.name(char, "").split(" ", 1)[0]
+                if script in ("HIRAGANA", "KATAKANA", "CJK"):
+                    script = "JAPANESE"
                 if script in (primary, fallback):
                     yield index, script
 
@@ -95,21 +109,35 @@ def _script_runs(text, primary, fallback, default):
     yield ("fallback" if (previous or default) == fallback else "primary", text[start:])
 
 
-def route_fallback(prepared, primary, fallback, language):
-    """Route prose only; keep playback indexes, spelling and explicit other languages intact."""
+def route_fallback(prepared, primary, fallback, language, *, has_mapping=None):
+    """Route prose and isolated letters without changing indexes or spelling mode."""
     tag = None
+    mapped = False
     primary_script, fallback_script = _script(primary), _script(fallback)
-    use_scripts = {primary_script, fallback_script} == {"ARABIC", "LATIN"}
+    use_scripts = primary_script is not None and fallback_script is not None and primary_script != fallback_script
     for kind, value in prepared:
         if kind == "language":
             tag = language(value) if value else None
-        if kind == "text" and tag in (None, primary, fallback):
+            mapped = has_mapping(value) if has_mapping else False
+        if not mapped and kind == "text" and tag in (None, primary, fallback):
             if use_scripts:
-                yield from _script_runs(value, primary_script, fallback_script,
-                                        fallback_script if tag == fallback else primary_script)
+                runs = list(_script_runs(value, primary_script, fallback_script,
+                                         fallback_script if tag == fallback else primary_script))
+                for target, part in runs:
+                    yield target + ("Part" if len(runs) > 1 else ""), part
                 continue
             if tag == fallback:
                 yield "fallback", value
+                continue
+        if not mapped and kind in ("character", "key") and tag in (None, primary, fallback):
+            if use_scripts and value.isalpha():
+                target, _ = next(_script_runs(value, primary_script, fallback_script,
+                                              fallback_script if tag == fallback else primary_script))
+                if target == "fallback":
+                    yield "fallback-" + kind, value
+                    continue
+            elif tag == fallback:
+                yield "fallback-" + kind, value
                 continue
         yield kind, value
 
@@ -141,8 +169,81 @@ def isolated_arabic_prompt(text, locale):
         return None
     if text == "\u0627\u0654":
         text = _HAMZA_ABOVE_ALIF
-    if text in (_HAMZA_ABOVE_ALIF, "\u0629", "\u0649"):
+    if text in ("\u0621", _HAMZA_ABOVE_ALIF, "\u0629", "\u0649"):
         return _LETTER_PROMPTS["ar"][text]
+    return None
+
+
+# Tested characters that can also arrive as standalone text, e.g. after a space.
+_ECHO_KEYS = {
+    "ar": "0\u0627\u062f\u0645\u0648",
+    "fi": "eiou7",
+    "hi": "7\u0905\u0907\u090f",
+    "it": "7",
+    "ko": "07\u3131\u3134\u3137\u3139\u3141\u3147",
+    "nl": "io",
+    "no": "ainou07",
+    "pl": "aeionrtu07",
+    "sv": "arnu0",
+}
+_ECHO_WORDS = {
+    "hi": {s: s + "!" for s in (
+        "\u0915\u093e", "\u0915\u094b", "\u0915\u0940", "\u0938\u0947",
+        "\u0914\u0930", "\u090f\u0915", "\u0939\u0948", "\u092a\u0930",
+    )},
+    "pl": {"do": "do!", "od": "od!", "po": "po,!"},
+}
+_VOICE_WORDS = {
+    ("pl", "\u0141ukasz"): {"na": "na!"},
+    ("pl", "Micha\u0142"): {"to": "to!!"},
+    ("sv", "Fredrik"): {"p\u00e5": "p\u00e5!!", "\u00e4r": "\u00e4r!", "nej": "nej!", "en": "en!", "nu": "nu!"},
+    ("sv", "Lovisa"): {"p\u00e5": "p\u00e5!"},
+    ("sv", "Maja"): {"nej": "nej!"},
+    ("sv", "Mattias"): {"och": "och!!!"},
+    ("sv", "Saga"): {"vi": "vi!!", "nu": "nu,!"},
+}
+_IMPORTED_POLISH = {"r": "er!", "n": "en,!", "t": "te!!!"}
+_SWEDISH_KEYS = {"t": "te!!", "7": "sju,!", "o": "o,!", "e": "e,!"}
+_SWEDISH_VOICE_KEYS = {
+    "Fredrik": {"u": "u!!", "i": "i!"},
+    "Saga": {"i": "i!"},
+    "Gustav": {"n": "enn?"},
+}
+
+
+def short_prompt(text, locale, voice, *, spelling=False):
+    """Choose a prompt for an isolated utterance, never a substring."""
+    if not text or len(text) > 3:
+        return None
+    if locale == "ar" and not spelling:
+        prompt = isolated_arabic_prompt(text, locale)
+        if prompt:
+            return prompt
+    if not voice:
+        return None
+    if is_imported(voice):
+        if locale != "pl":
+            return None
+        if text in ("na", "Na") and not spelling:
+            return "na!"
+        if text in ("a", "A", "e", "E", "i", "I") and not spelling:
+            return character_prompt(text, locale)
+        return _IMPORTED_POLISH.get(text.lower())
+    if len(text) == 1:
+        key = text.lower()
+        if locale == "ja":
+            if key in ("\u3042", "\u3048", "\u304b"):
+                return key + "!"
+            if spelling and key == "0" and voice == "Takumi":
+                return "\u30bc\u30ed!!"
+        if locale == "sv":
+            prompt = _SWEDISH_VOICE_KEYS.get(voice, {}).get(key) or _SWEDISH_KEYS.get(key)
+            if prompt:
+                return prompt
+        if not spelling and key in _ECHO_KEYS.get(locale, ""):
+            return character_prompt(key, locale)
+    if not spelling:
+        return _VOICE_WORDS.get((locale, voice), {}).get(text) or _ECHO_WORDS.get(locale, {}).get(text)
     return None
 
 
@@ -179,9 +280,65 @@ def expand_control_abbreviation(text, locale):
     return _CONTROL_ABBREVIATION.sub(rf"\g<1>{_CONTROL_NAME}\g<2>", text)
 
 
-def events(sequence, pitch, *, input_help=None):
+def _portuguese_cardinal(number, brazilian):
+    if number < 10:
+        return key_name(str(number), "pt", None)
+    if number < 20:
+        return (_PT_BR_TEENS.get(number) if brazilian else None) or _PT_TEENS[number - 10]
+    if number < 100:
+        tens, rest = divmod(number, 10)
+        return _PT_TENS[tens] + (" e " + _portuguese_cardinal(rest, brazilian) if rest else "")
+    if number == 100:
+        return "cem"
+    if number < 1000:
+        hundreds, rest = divmod(number, 100)
+        return _PT_HUNDREDS[hundreds] + (" e " + _portuguese_cardinal(rest, brazilian) if rest else "")
+    thousands, rest = divmod(number, 1000)
+    head = "mil" if thousands == 1 else _portuguese_cardinal(thousands, brazilian) + " mil"
+    if not rest:
+        return head
+    separator = " e " if rest < 100 or rest % 100 == 0 else " "
+    return head + separator + _portuguese_cardinal(rest, brazilian)
+
+
+def portuguese_position_prompt():
+    # This count is translated by NVDA, not by the add-on.
+    import languageHandler
+    get_language = getattr(languageHandler, "getLanguage", None)
+    translate = getattr(builtins, "_", None)
+    if not get_language or not translate:
+        return None
+    ui_locale = get_language()
+    if language(ui_locale) != "pt":
+        return None
+    template = translate(_POSITION_TEMPLATE)
+    if "{number}" not in template or "{total}" not in template or template == _POSITION_TEMPLATE:
+        return None
+    pattern = re.compile(re.escape(template).replace(r"\{number\}", r"(?P<number>[0-9]+)")
+                         .replace(r"\{total\}", r"(?P<total>[0-9]+)"))
+    brazilian = ui_locale.lower().replace("-", "_") == "pt_br"
+
+    def prompt(text):
+        match = pattern.fullmatch(text)
+        if not match:
+            return None
+        number, total = match["number"], match["total"]
+        if any(part.startswith("0") or len(part) > _MAX_POSITION_DIGITS for part in (number, total)):
+            return text
+        index, count = int(number), int(total)
+        if index > count or count < _LARGE_POSITION_TOTAL:
+            return text
+        # Small numeric heads help the model distinguish "10 de" from "desde".
+        return template.format(number=number if index < _LARGE_POSITION_TOTAL else _portuguese_cardinal(index, brazilian),
+                               total=_portuguese_cardinal(count, brazilian))
+
+    return prompt
+
+
+def events(sequence, pitch, *, input_help=None, position=None):
     result, parts = [], []
     character_mode = False
+    portuguese = True
 
     def flush():
         text = " ".join(parts).strip()
@@ -205,8 +362,16 @@ def events(sequence, pitch, *, input_help=None):
 
     for item in sequence:
         if isinstance(item, str):
+            count = position(item.strip()) if not character_mode and position is not None and portuguese else None
             if character_mode:
                 parts.extend(c for c in unicodedata.normalize("NFC", item) if not c.isspace())
+            elif count is not None:
+                before = len(result)
+                flush()
+                if len(result) > before and result[-1][0] == "text":
+                    result.append(("join", None))
+                parts.append(count)
+                flush()
             else:
                 parts.append(item)
         elif isinstance(item, IndexCommand):
@@ -225,6 +390,7 @@ def events(sequence, pitch, *, input_help=None):
             flush()
         elif isinstance(item, LangChangeCommand):
             flush()
+            portuguese = item.lang is None or language(item.lang) == "pt"
             result.append(("language", item.lang))
     flush()
     return result
