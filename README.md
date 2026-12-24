@@ -18,6 +18,14 @@ here. Gradium makes the speech models and decides what to add to them.
 
 ## Changelog
 
+### 2.0.16 (Linux only)
+
+[Download Phonon for LINDA](https://github.com/OnjLouis/phononNVDA/releases/download/linda-v2.0.16/phonon-linda-linux-x86_64-2.0.16.nvda-addon).
+LINDA now supports Vulkan acceleration, adapter selection and Retry GPU.
+Speech continues on the CPU if the graphics device is unavailable or the
+worker stops responding. Thanks to [masonasons](https://github.com/masonasons)
+for the implementation and Radeon testing. Windows remains on 2.0.15.
+
 ### 2.0.15
 
 - Polish speech reads REAPER item positions, x64/x86 labels, quantities and

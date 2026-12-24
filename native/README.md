@@ -116,7 +116,8 @@ package has its own C library and search path, where the system's graphics drive
 cannot load. Without that loader, the worker or a working driver, Phonon uses the CPU.
 
 Package both files with the Linux build of Sonic, as `libsonic.so`, instead of the
-Windows DLLs. Use the LINDA manual and `platforms = linux` in the manifest. For this
+Windows DLLs. Use `native/linux/manifest.ini` and the LINDA manual as
+`doc/en/readme.html`. For this
 target, use the notices in `native/Native-Dependencies-Linux.txt` as the package's
 `doc/en/Licenses/Native-Dependencies.txt`.
 
