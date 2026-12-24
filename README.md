@@ -288,6 +288,10 @@ quietly uses the CPU and records the reason in the NVDA log. A startup timeout
 disables GPU attempts until NVDA restarts without changing your saved preference.
 No graphics driver is downloaded or installed. CPU speech remains available without a GPU.
 
+The LINDA edition for Linux has the same GPU settings. It runs the GPU engine in a
+separate process, so a graphics driver fault cannot stop the screen reader. If the
+GPU stops working later, Phonon repeats the interrupted text and continues on the CPU.
+
 **Status** lists built-in and imported voice counts and reports the running engine, rather than just whether a
 GPU is present. It distinguishes GPU (Vulkan), CPU with GPU disabled, and CPU
 fallback after unsuccessful GPU initialization. If Phonon is not selected, no

@@ -97,23 +97,34 @@ Enable `vulkan-adapters` when building `ptts-ffi` to include the adapter API.
 ## Linux LINDA
 
 The Linux edition uses the [xn-ptts 0.8.5](https://github.com/gradium-ai/xn-ptts/tree/8ca8cb0bb553eea63c2fa5c14646beffa6b67086)
-CPU runtime. From `native/linux`, apply `ptts-english-reading.patch`,
-`ptts-british-english.patch`, `ptts-english-cardinals.patch` and
-`ptts-english-sterling-v085.patch` in that order. These patches match the
-Linux upstream revision; the Windows patches target a different layout.
-Then apply `../ptts-upstream-english-482.patch` and
-`../ptts-upstream-english-482-order.patch` from the same runtime source root.
-Before packaging, check that `english_sterling_preserves_the_exact_amount`
-actually runs and passes. Use `cargo build --locked --release -p ptts-ffi`
-with `-C target-cpu=x86-64` and a linker targeting glibc 2.39.
-Package `libptts_ffi.so` and the Linux build of
-Sonic as `libsonic.so` instead of the Windows DLLs. Use the LINDA manual and
-`platforms = linux` in the manifest. For this target, use the notices in
-`native/Native-Dependencies-Linux.txt` as the package's
+runtime, on the CPU or through its Vulkan backend. `linux/build.sh` fetches the
+pinned sources, applies the patches in order and builds `libptts_ffi.so` and
+`phonon-gpu-host` for baseline x86-64 and glibc 2.39. Its first lines give the
+command. `PHONON_TEST=1` also runs the native tests; before packaging, check that
+`english_sterling_preserves_the_exact_amount` passes.
+
+The English patches are the shared ones, except `linux/ptts-english-sterling-v085.patch`,
+which targets the newer currency code. `xn-vulkan.patch` and the `xn` part of
+`ptts-vulkan-adapters.patch` apply unchanged, as that backend is the same in xn 0.2.11
+and 0.2.15. `linux/ptts-vulkan-adapters-v085.patch` adds the rest: the same adapter
+exports as the Windows DLL. The Windows memory, performance and voice-import patches
+are not used.
+
+CPU speech runs inside LINDA. GPU speech runs in `phonon-gpu-host`, which
+`_linux_gpu.py` starts with the system's `/lib64/ld-linux-x86-64.so.2`. LINDA's Nix
+package has its own C library and search path, where the system's graphics drivers
+cannot load. Without that loader, the worker or a working driver, Phonon uses the CPU.
+
+Package both files with the Linux build of Sonic, as `libsonic.so`, instead of the
+Windows DLLs. Use the LINDA manual and `platforms = linux` in the manifest. For this
+target, use the notices in `native/Native-Dependencies-Linux.txt` as the package's
 `doc/en/Licenses/Native-Dependencies.txt`.
-The build requires `glslc` on
-PATH to compile xn's shaders. They are embedded in the DLL; end users need
-only a compatible installed Vulkan graphics driver, not a compiler or SDK.
+
+## Building and Packaging
+
+Both editions require `glslc` on PATH to compile xn's shaders. They are embedded in
+the library; end users need only a compatible installed Vulkan graphics driver, not
+a compiler or SDK.
 
 Put the resulting `ptts_ffi.dll` and its matching LLVM `libunwind.dll` in
 `addon/synthDrivers/phononLocal/bin`. Never replace DLLs while NVDA is running.

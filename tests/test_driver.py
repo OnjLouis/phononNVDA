@@ -768,7 +768,7 @@ class DriverTests(unittest.TestCase):
                     release.wait(3)
                 super().__init__(use_gpu=use_gpu, **kwargs)
 
-        with (patch.object(driver_module, "WINDOWS", True),
+        with (patch.object(runtime, "gpu_supported", return_value=True),
               patch.object(driver_module, "GPU_STARTUP_TIMEOUT", 0.15),
               patch.object(driver_module, "Engine", SlowGpu),
               patch.object(runtime, "_GPU_STARTUP_QUARANTINED", threading.Event()),
@@ -830,7 +830,7 @@ class DriverTests(unittest.TestCase):
                     release.wait(2)
                 super().__init__(use_gpu=use_gpu, **kwargs)
 
-        with (patch.object(driver_module, "WINDOWS", True),
+        with (patch.object(runtime, "gpu_supported", return_value=True),
               patch.object(driver_module, "GPU_STARTUP_TIMEOUT", 0.25),
               patch.object(driver_module, "Engine", SlowGpu),
               patch.object(runtime, "_GPU_STARTUP_QUARANTINED", threading.Event()) as blocked,
