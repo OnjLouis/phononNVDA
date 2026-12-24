@@ -84,7 +84,15 @@ On Windows NVDA, also apply `ptts-nvda-host-notation.patch`. It exposes the
 same text formatter without opening a model. The NVDA speech filter uses it
 on short English fragments that NVDA would otherwise expand into symbol
 names before the synth sees them. The driver still loads older DLLs without
-that optional export; the filter leaves their text alone.
+that optional export; expanded units and dates require it.
+
+Apply `ptts-upstream-english-487-489.patch`, then `ptts-desktop-notation.patch`.
+These include [Gradium PR 487](https://github.com/gradium-ai/xn-ptts/pull/487)
+and [PR 489](https://github.com/gradium-ai/xn-ptts/pull/489) (MIT OR Apache-2.0),
+with guards for command options, identifiers and non-clock contexts. Test
+contextual fractions, scores, durations and energy units with the existing
+sterling, British numbers and language regressions. The NVDA and LINDA
+speech filter preserves context before their symbol processing.
 
 Build `ptts-ffi` in release mode with a Rust Windows toolchain. This candidate
 uses Rust 1.98.0's `x86_64-pc-windows-gnullvm` toolchain and LLVM-MinGW, with

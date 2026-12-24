@@ -1,0 +1,54 @@
+diff --git a/ptts-ffi/include/ptts.h b/ptts-ffi/include/ptts.h
+index af53114..a948af0 100644
+--- a/ptts-ffi/include/ptts.h
++++ b/ptts-ffi/include/ptts.h
+@@ -42,6 +42,10 @@
+ PttsHandle *ptts_new_vulkan(const char *dir, const char *lang, const uint8_t *id);
+ const char *ptts_vulkan_name(const PttsHandle *h);
+ bool ptts_speak(PttsHandle *h, const char *text, PttsFrameFn cb, void *user, PttsResult *out);
++/// Format one short English UTF-8 text fragment before host symbol processing. No model needed.
++/// Returns bytes written without a trailing NUL, or zero if no replacement is available.
++size_t ptts_format_english_notation(const uint8_t *input, size_t length, bool british,
++                                   uint8_t *output, size_t capacity);
+ /// NUL-separated voice names, ending in a second NUL. Borrowed.
+ const char *ptts_voices(const PttsHandle *h);
+ bool ptts_set_voice(PttsHandle *h, const char *name);
+diff --git a/ptts-ffi/src/lib.rs b/ptts-ffi/src/lib.rs
+index fcb2387..9c7d3f2 100644
+--- a/ptts-ffi/src/lib.rs
++++ b/ptts-ffi/src/lib.rs
+@@ -58,6 +58,34 @@ pub struct PttsResult {
+ /// `ptts_speak` returns normally with what was produced.
+ pub type PttsFrameFn = extern "C" fn(*const f32, usize, *mut c_void) -> bool;
+ 
++/// Apply the bundled English text rules to one short UTF-8 fragment. The caller owns both buffers.
++/// A positive result is the number of bytes written (no NUL); zero means leave the input alone.
++/// This does not load or access a model.
++///
++/// # Safety
++/// `input` must cover `length` readable bytes and `output` must cover `capacity` writable bytes.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn ptts_format_english_notation(
++    input: *const u8, length: usize, british: bool, output: *mut u8, capacity: usize,
++) -> usize {
++    const MAX_NOTATION_BYTES: usize = 128;
++    if input.is_null() || output.is_null() || !(1..=MAX_NOTATION_BYTES).contains(&length) {
++        return 0;
++    }
++    guarded(|| {
++        let input = std::str::from_utf8(unsafe { std::slice::from_raw_parts(input, length) })
++            .map_err(|e| e.to_string())?;
++        let policy: ptts::preprocess::Normalize = (if british { "en-gb" } else { "en" })
++            .parse::<ptts::preprocess::Normalize>().map_err(|e| e.to_string())?;
++        let result = policy.apply(input);
++        if result.is_empty() || result == input || result.len() > capacity {
++            return Ok(0);
++        }
++        unsafe { std::ptr::copy_nonoverlapping(result.as_ptr(), output, result.len()); }
++        Ok(result.len())
++    }).unwrap_or(0)
++}
++
+ thread_local! {
+     /// The last `ptts_new` failure on this thread. Thread-local, so a failure elsewhere cannot
+     /// free the string a caller is still reading.

@@ -18,13 +18,26 @@ here. Gradium makes the speech models and decides what to add to them.
 
 ## Changelog
 
+### 2.0.17 (Linux only)
+
+- English voices distinguish scores from times, read fractions in context and
+  expand compact durations such as `1m 39s`.
+- Clearer dates, battery and energy units, chapter numbers and long identifiers.
+  A bare slash pair can still be a date. Hyphens in addresses and options are preserved.
+
+[Download Phonon for LINDA](https://github.com/OnjLouis/phononNVDA/releases/download/linda-v2.0.17/phonon-linda-linux-x86_64-2.0.17.nvda-addon).
+
+### 2.0.16 (Windows)
+
+NVDA has the same English reading improvements as LINDA 2.0.17.
+The Windows updater uses the latest Windows release, not the LINDA tag.
+
 ### 2.0.16 (Linux only)
 
-[Download Phonon for LINDA](https://github.com/OnjLouis/phononNVDA/releases/download/linda-v2.0.16/phonon-linda-linux-x86_64-2.0.16.nvda-addon).
 LINDA now supports Vulkan acceleration, adapter selection and Retry GPU.
 Speech continues on the CPU if the graphics device is unavailable or the
 worker stops responding. Thanks to [masonasons](https://github.com/masonasons)
-for the implementation and Radeon testing. Windows remains on 2.0.15.
+for the implementation and Radeon testing.
 
 ### 2.0.15
 
