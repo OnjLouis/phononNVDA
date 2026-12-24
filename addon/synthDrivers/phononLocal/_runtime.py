@@ -10,7 +10,7 @@ import tempfile
 import threading
 
 from logHandler import log
-from . import _imports, _language_packs
+from . import _imports, _language_packs, _linux_gpu
 from ._status_numbers import prompt as status_number_prompt
 from ._key_names import key_name
 from ._voice_languages import LANGUAGES as VOICE_LOCALES, MODEL_GROUPS, normalise
@@ -34,6 +34,7 @@ LINUX = sys.platform == "linux"
 NATIVE_LIBRARY = BIN / ("libptts_ffi.so" if LINUX else "ptts_ffi.dll")
 ARM_WORKER = BIN / "arm64" / "phononNvdaHost.exe"
 ARM_CPU = "CPU (ARM64)"
+LINUX_GPU_WORKER = BIN / "phonon-gpu-host"
 FRAME = C.CFUNCTYPE(C.c_bool, C.POINTER(C.c_float), C.c_size_t, C.c_void_p)
 ADAPTER = C.CFUNCTYPE(None, C.c_void_p, C.c_char_p, C.c_void_p)
 ADAPTER_ID_BYTES = 16
@@ -93,6 +94,10 @@ class NativeError(RuntimeError):
     pass
 
 
+class _GpuSpeechError(NativeError):
+    pass
+
+
 class Result(C.Structure):
     _fields_ = [("frames", C.c_uint32), ("samples", C.c_size_t),
                 ("ttfa_ms", C.c_double), ("total_ms", C.c_double)]
@@ -117,6 +122,11 @@ def supported():
 def available():
     return supported() and (not WINDOWS or (BIN / "libunwind.dll").is_file()) and all(
         path.is_file() for path in (NATIVE_LIBRARY, MODEL / "config.json", MODEL / "tokenizer.json", MODEL / "model.safetensors"))
+
+
+def gpu_supported():
+    """Whether this package can try a GPU here; not whether one works."""
+    return WINDOWS or (LINUX and LINUX_GPU_WORKER.is_file())
 
 
 def arm_worker():
@@ -230,9 +240,23 @@ def format_english_notation(text, british):
     return output.raw[:length].decode("utf-8") if length else text
 
 
+def _linux_gpu_adapters():
+    worker = _linux_gpu.Runtime(LINUX_GPU_WORKER)
+    try:
+        found = worker.ptts_vulkan_adapters()
+    finally:
+        worker.close()
+    if found is None:
+        raise NativeError("Vulkan could not list graphics adapters.")
+    labels = ((adapter_id.hex(), name.decode("utf-8", errors="replace").strip()) for adapter_id, name in found)
+    return [(adapter_id, label) for adapter_id, label in labels if label]
+
+
 def gpu_adapters():
-    if not WINDOWS or not supported() or not gpu_startup_allowed() or arm_worker():
+    if not gpu_supported() or not supported() or not gpu_startup_allowed() or arm_worker():
         return []
+    if LINUX:
+        return _linux_gpu_adapters()
     _vulkan_loader()
     library = _library()
     adapters = []
@@ -279,9 +303,14 @@ def validate_import(data, locale="en_US"):
 
 
 class Engine:
+    _worker = None
+    _temperature = None
+
     def __init__(self, model=MODEL, use_gpu=False, gpu_adapter="", locale="en", *, on_gpu_checked=None):
         self._owner = threading.get_ident()
         self._handle = None
+        self._model = model
+        self._gpu_key = (model, gpu_adapter)
         self._selected_import = None
         self._rejected_import = None
         self._locale = language(locale)
@@ -309,18 +338,21 @@ class Engine:
                     self.backend = ARM_CPU
                     return
             self._dll = _library()
-            if use_gpu and WINDOWS and gpu_startup_allowed():
+            if use_gpu and gpu_supported() and gpu_startup_allowed():
                 with _GPU_INIT_LOCK:
-                    gpu_key = (model, gpu_adapter)
-                    if gpu_startup_allowed() and gpu_key not in _GPU_UNAVAILABLE:
+                    if gpu_startup_allowed() and self._gpu_key not in _GPU_UNAVAILABLE:
                         try:
-                            _vulkan_loader()
+                            if LINUX:
+                                self._worker = self._dll = _linux_gpu.Runtime(LINUX_GPU_WORKER)
+                            else:
+                                _vulkan_loader()
                             self._open(model, UNIT_VULKAN, gpu_adapter)
                             self._prime_gpu()
                             self.backend = 'GPU (Vulkan)'
                         except (OSError, NativeError) as error:
                             self.close()
-                            _GPU_UNAVAILABLE.add(gpu_key)
+                            self._dll = _library()
+                            _GPU_UNAVAILABLE.add(self._gpu_key)
                             log.info('Phonon GPU unavailable (%s); using CPU: %s',
                                      self.gpu_name or ('selected adapter' if gpu_adapter else 'automatic'), error)
                             self.gpu_name = ""
@@ -400,13 +432,46 @@ class Engine:
         select = getattr(self._dll, "ptts_set_imported_voice", None)
         return select is not None and select(self._handle, data, len(data))
 
+    def _continue_on_cpu(self, error):
+        """Replace a Linux GPU engine that failed after startup, keeping speech available."""
+        # A native error can contain request text, so only the kind of failure is logged.
+        log.warning("Phonon GPU speech failed (%s); continuing on the CPU.", type(error).__name__)
+        self.close()
+        _GPU_UNAVAILABLE.add(self._gpu_key)
+        self._dll = _library()
+        self._selected_import = self._rejected_import = None
+        self.backend = "CPU"
+        self.gpu_name = ""
+        self._open(self._model, UNIT_CPU)
+        if self._temperature is not None:
+            self.set_temperature(self._temperature)
+
     def set_temperature(self, temperature):
         self._check_owner()
+        if self._worker is not None:
+            self._temperature = temperature
+            try:
+                self._set_temperature(temperature)
+            except _linux_gpu.WorkerError as error:
+                self._continue_on_cpu(error)
+            return
+        self._set_temperature(temperature)
+
+    def _set_temperature(self, temperature):
         if not self._handle or not self._dll.ptts_set_temperature(self._handle, temperature):
             raise NativeError("Phonon could not set voice variation.")
 
     def speak(self, text, voice, locale, cancel, sink, *, draft=None):
         self._check_owner()
+        if self._worker is not None:
+            try:
+                return self._speak(text, voice, locale, cancel, sink, draft)
+            except (_linux_gpu.WorkerError, _GpuSpeechError) as error:
+                # Repeating the utterance is better than losing the rest of it.
+                self._continue_on_cpu(error)
+        return self._speak(text, voice, locale, cancel, sink, draft)
+
+    def _speak(self, text, voice, locale, cancel, sink, draft):
         if cancel.is_set():
             return None
         if not self._handle or not text or len(text) > MAX_INPUT or "\0" in text:
@@ -452,7 +517,8 @@ class Engine:
             # Native error strings can contain request text; log only known status codes.
             status = next((code for code in _VULKAN_FAILURE_CODES if code in detail), None)
             suffix = f": {status}" if status else ""
-            raise NativeError(f"Phonon could not generate this utterance ({self.backend}{suffix}).")
+            kind = NativeError if self._worker is None else _GpuSpeechError
+            raise kind(f"Phonon could not generate this utterance ({self.backend}{suffix}).")
         return result
 
     def close(self):
@@ -460,3 +526,6 @@ class Engine:
         if self._handle:
             self._dll.ptts_free(self._handle)
             self._handle = None
+        if self._worker is not None:
+            self._worker.close()
+            self._worker = None

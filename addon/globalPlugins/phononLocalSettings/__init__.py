@@ -457,7 +457,8 @@ class PhononSettingsPanel(gui.settingsDialogs.SettingsPanel):
         self._gpuRetrySynth = None
         self._adapterScanStarted = False
         self._adapterDestroyed = False
-        if _runtime.WINDOWS:
+        self.interval = None
+        if _runtime.gpu_supported():
             self.gpu = helper.addItem(wx.CheckBox(self, label=_("Use &GPU acceleration when available")))
             self.gpu.SetValue(_settings.use_gpu())
             self._adapterIds = [_settings.gpu_adapter()]
@@ -516,16 +517,16 @@ class PhononSettingsPanel(gui.settingsDialogs.SettingsPanel):
         if getattr(synth, "name", "") == "phononLocal":
             synth.setFallbackVoice(fallback)
             synth.setTaggedVoices(self._taggedVoices)
-        if self.gpu is None:
-            return
-        _settings.save_use_gpu(self.gpu.GetValue())
-        index = self.adapter.GetSelection()
-        if 0 <= index < len(self._adapterIds):
-            _settings.save_gpu_adapter(self._adapterIds[index])
-        value = _settings.INTERVALS[self.interval.GetSelection()]
-        _settings.save_interval(value)
-        if _updater is not None:
-            _updater.setInterval(value)
+        if self.gpu is not None:
+            _settings.save_use_gpu(self.gpu.GetValue())
+            index = self.adapter.GetSelection()
+            if 0 <= index < len(self._adapterIds):
+                _settings.save_gpu_adapter(self._adapterIds[index])
+        if self.interval is not None:
+            value = _settings.INTERVALS[self.interval.GetSelection()]
+            _settings.save_interval(value)
+            if _updater is not None:
+                _updater.setInterval(value)
         self.refreshBackend()
 
     def onTaggedVoices(self, event):
@@ -610,7 +611,7 @@ class PhononSettingsPanel(gui.settingsDialogs.SettingsPanel):
             text = {
                 "starting": _("Initializing Phonon."),
                 "gpu": _("GPU (Vulkan)."),
-                "cpu": _("CPU (GPU disabled).") if _runtime.WINDOWS else _("CPU."),
+                "cpu": _("CPU (GPU disabled).") if _runtime.gpu_supported() else _("CPU."),
                 "cpu-fallback": _("CPU fallback (GPU initialization unavailable)."),
                 "failed": _("Phonon initialization or synthesis failed."),
                 "stopped": _("Phonon is stopped."),

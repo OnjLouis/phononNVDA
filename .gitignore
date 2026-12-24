@@ -4,3 +4,4 @@ addon/data/*
 !addon/data/phonon-language-packs.json
 addon/synthDrivers/phononLocal/bin/
 *.nvda-addon
+native/linux/build/

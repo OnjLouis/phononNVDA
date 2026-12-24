@@ -143,7 +143,7 @@ class SynthDriver(BaseSynth):
         self._fallbackPending = threading.Event()
         self._latest_job = 0
         self._jobs = queue.Queue()
-        self._useGpu = WINDOWS and _settings.use_gpu()
+        self._useGpu = _runtime.gpu_supported() and _settings.use_gpu()
         self._gpuAdapter = _settings.gpu_adapter()
         self.backendGpuName = ""
         self._backendState = "starting"

@@ -19,7 +19,13 @@ Ten downloadable languages add another 58 voices.</p>
 <h2>Getting started</h2>
 <p>Install the Linux add-on in LINDA and restart the screen reader. Choose
 Phonon in the synthesizer settings. No network connection is needed for
-the built-in voices. This edition uses CPU synthesis.</p>
+the built-in voices. This edition uses a compatible
+graphics device through its installed Vulkan driver, and otherwise the CPU.</p>
+<p>In Phonon settings, <strong>Use GPU acceleration when available</strong> is checked by default.
+<strong>Graphics adapter</strong> chooses between devices, and <strong>Status</strong> says what Phonon
+is using. After changing either setting, switch to another synthesizer and back to Phonon, or restart
+LINDA. If the GPU cannot start or stops working, Phonon continues on the CPU, and
+<strong>Retry GPU</strong> tries it again.</p>
 <h2>Downloadable Languages</h2>
 <p>Open Phonon settings, then <strong>Manage languages</strong>. Installed
 languages appear first when you open the manager. Select one or more rows,
