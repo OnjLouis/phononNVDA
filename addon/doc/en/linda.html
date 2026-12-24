@@ -1,5 +1,15 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><title>Phonon for LINDA</title></head><body>
 <h1>Phonon for LINDA</h1>
+<h2>What's new in 2.0.17</h2>
+<p>English voices now read scores, fractions in context and compact durations
+such as 1m 39s more naturally. Dates, battery and energy units, chapter
+numbers and long identifiers are clearer. Hyphens in addresses and command
+options are preserved.</p>
+<h2>What's new in 2.0.16</h2>
+<p>Phonon can now use Vulkan to speed up speech on a compatible graphics
+card. If the worker stops responding, Phonon continues on the CPU.
+Thanks to <a href="https://github.com/masonasons">masonasons</a> for
+implementing GPU speech and testing it on Radeon hardware.</p>
 <h2>What's new in 2.0.15</h2>
 <ul>
 <li>Improved Polish positions, quantities and dates, selected short utterances,
@@ -14,12 +24,18 @@ them in LINDA. The original file is left in place.</li>
 <h2>What's new in 2.0.0</h2>
 <p>First Linux edition for 64-bit x86 systems with glibc 2.39 or later running
 <a href="https://github.com/getlinda/linda">LINDA</a>.
-Includes 102 offline voices in English, French, German, Spanish and Portuguese.
+The current edition includes 107 offline voices in English, French, German, Spanish and Portuguese.
 Ten downloadable languages add another 58 voices.</p>
 <h2>Getting started</h2>
 <p>Install the Linux add-on in LINDA and restart the screen reader. Choose
 Phonon in the synthesizer settings. No network connection is needed for
-the built-in voices. This edition uses CPU synthesis.</p>
+the built-in voices. This edition uses a compatible
+graphics device through its installed Vulkan driver, and otherwise the CPU.</p>
+<p>In Phonon settings, <strong>Use GPU acceleration when available</strong> is checked by default.
+<strong>Graphics adapter</strong> chooses between devices, and <strong>Status</strong> says what Phonon
+is using. After changing either setting, switch to another synthesizer and back to Phonon, or restart
+LINDA. If the GPU cannot start or stops working, Phonon continues on the CPU, and
+<strong>Retry GPU</strong> tries it again.</p>
 <h2>Downloadable Languages</h2>
 <p>Open Phonon settings, then <strong>Manage languages</strong>. Installed
 languages appear first when you open the manager. Select one or more rows,

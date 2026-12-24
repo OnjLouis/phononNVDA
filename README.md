@@ -18,6 +18,27 @@ here. Gradium makes the speech models and decides what to add to them.
 
 ## Changelog
 
+### 2.0.17 (Linux only)
+
+- English voices distinguish scores from times, read fractions in context and
+  expand compact durations such as `1m 39s`.
+- Clearer dates, battery and energy units, chapter numbers and long identifiers.
+  A bare slash pair can still be a date. Hyphens in addresses and options are preserved.
+
+[Download Phonon for LINDA](https://github.com/OnjLouis/phononNVDA/releases/download/linda-v2.0.17/phonon-linda-linux-x86_64-2.0.17.nvda-addon).
+
+### 2.0.16 (Windows)
+
+NVDA has the same English reading improvements as LINDA 2.0.17.
+The Windows updater uses the latest Windows release, not the LINDA tag.
+
+### 2.0.16 (Linux only)
+
+LINDA now supports Vulkan acceleration, adapter selection and Retry GPU.
+Speech continues on the CPU if the graphics device is unavailable or the
+worker stops responding. Thanks to [masonasons](https://github.com/masonasons)
+for the implementation and Radeon testing.
+
 ### 2.0.15
 
 - Polish speech reads REAPER item positions, x64/x86 labels, quantities and
@@ -287,6 +308,10 @@ Phonon tests GPU synthesis before using it. If initialization fails or stalls, i
 quietly uses the CPU and records the reason in the NVDA log. A startup timeout
 disables GPU attempts until NVDA restarts without changing your saved preference.
 No graphics driver is downloaded or installed. CPU speech remains available without a GPU.
+
+The LINDA edition for Linux has the same GPU settings. It runs the GPU engine in a
+separate process, so a graphics driver fault cannot stop the screen reader. If the
+GPU stops working later, Phonon repeats the interrupted text and continues on the CPU.
 
 **Status** lists built-in and imported voice counts and reports the running engine, rather than just whether a
 GPU is present. It distinguishes GPU (Vulkan), CPU with GPU disabled, and CPU

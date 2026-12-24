@@ -1,0 +1,197 @@
+diff --git a/ptts/src/preprocess/english_reading.rs b/ptts/src/preprocess/english_reading.rs
+index 3d78038..aeac0fb 100644
+--- a/ptts/src/preprocess/english_reading.rs
++++ b/ptts/src/preprocess/english_reading.rs
+@@ -87,7 +87,6 @@ fn quantity(body: &str, whole: bool, previous: &str, before: &str, next: &str, b
+         "jul", "july", "aug", "august", "sep", "sept", "september", "oct", "october", "nov",
+         "november", "dec", "december",
+     ];
+-    let is = |set: &[&str], word: &str| set.iter().any(|x| word.eq_ignore_ascii_case(x));
+     if (body.len() > 1 && body.starts_with('0'))
+         || !body.bytes().all(|b| b.is_ascii_digit() || b == b',')
+     {
+@@ -140,6 +139,76 @@ fn quantity(body: &str, whole: bool, previous: &str, before: &str, next: &str, b
+         .then(|| cardinal_words(value, british))
+ }
+ 
++fn is(set: &[&str], word: &str) -> bool {
++    set.iter().any(|x| word.eq_ignore_ascii_case(x))
++}
++
++fn decimal_digits(s: &str, limit: usize) -> Option<u16> {
++    if s.is_empty() || s.len() > limit || !s.bytes().all(|b| b.is_ascii_digit()) {
++        return None;
++    }
++    s.parse().ok()
++}
++
++fn score_or_fraction(body: &str, previous: &str, before: &str, next: &str, british: bool) -> Option<String> {
++    let cue = if is(&["is", "was", "of"], previous) { before } else { previous };
++    let cue = cue.trim_end_matches(':');
++    if cue.eq_ignore_ascii_case("score") {
++        let (left, right) = body.split_once(':')?;
++        return Some(format!("{} to {}", cardinal_words(decimal_digits(left, 3)?.into(), british),
++            cardinal_words(decimal_digits(right, 3)?.into(), british)));
++    }
++    if !cue.eq_ignore_ascii_case("fraction")
++        && !is(&["cup", "cups", "tablespoon", "tablespoons", "teaspoon", "teaspoons"],
++               next.trim_end_matches(['.', ',', ')', ']'])) {
++        return None;
++    }
++    let (top, bottom) = body.split_once('/')?;
++    let n = decimal_digits(top, 2)?;
++    let d = decimal_digits(bottom, 2)?;
++    if n == 0 || n >= d || top.starts_with('0') || bottom.starts_with('0') { return None; }
++    let unit = match d {
++        2 => "half", 3 => "third", 4 => "quarter", 5 => "fifth", 6 => "sixth",
++        7 => "seventh", 8 => "eighth", 9 => "ninth", 10 => "tenth",
++        16 => "sixteenth", 32 => "thirty-second", _ => return None,
++    };
++    Some(format!("{} {unit}{}", cardinal(n as u8), if n == 1 { "" } else { "s" }))
++}
++
++fn duration(body: &str, next: &str, british: bool) -> Option<(String, usize)> {
++    let mut tail = next;
++    let (hours, mut rest) = body.split_once('h').map_or((None, body), |(h, r)| (Some(h), r));
++    if rest.is_empty() {
++        rest = tail.split_whitespace().next()?;
++        tail = &tail[tail.len() - tail.trim_start().len() + rest.len()..];
++    }
++    let (minutes, mut seconds) = rest.split_once('m')?;
++    let mut consumed = next.len() - tail.len();
++    if seconds.is_empty() {
++        seconds = tail.split_whitespace().next()?;
++        consumed += tail.len() - tail.trim_start().len() + seconds.len();
++    }
++    let digits = seconds.trim_end_matches(['.', ',', '!', '?', ')', ']', '"', '\u{201d}']);
++    consumed -= seconds.len() - digits.len();
++    let seconds = decimal_digits(digits.strip_suffix('s')?, 2)?;
++    if seconds >= 60 { return None; }
++    let minutes = decimal_digits(minutes, 4)?;
++    let mut out = String::new();
++    let mut push = |count: u16, unit: &str| {
++        if !out.is_empty() { out.push(' '); }
++        out.push_str(&cardinal_words(count.into(), british));
++        out.push(' ');
++        out.push_str(unit);
++        if count != 1 { out.push('s'); }
++    };
++    if let Some(h) = hours {
++        push(decimal_digits(h, 4)?, "hour");
++    }
++    push(minutes, "minute");
++    push(seconds, "second");
++    Some((out, consumed))
++}
++
+ pub(super) fn rewrite(input: &str, numbers: bool, words: bool, british: bool) -> Cow<'_, str> {
+     if !numbers && !words {
+         return Cow::Borrowed(input);
+@@ -152,13 +221,36 @@ pub(super) fn rewrite(input: &str, numbers: bool, words: bool, british: bool) ->
+     let standalone = !input.trim().contains(char::is_whitespace);
+     for span in input.split_inclusive(char::is_whitespace) {
+         let token = span.trim_end_matches(char::is_whitespace);
++        if offset < copied {
++            offset += span.len();
++            continue;
++        }
+         if !token.is_empty() {
+             let content = token.trim_start_matches(['(', '[', '"', '\u{201c}']);
+             let body = content.trim_end_matches(['.', ',', '!', '?', ')', ']', '"', '\u{201d}']);
+-            let replacement = if numbers && body.contains(':') {
++            let next = &input[offset + span.len()..];
++            let following = next.split_whitespace().next().unwrap_or("");
++            let mut consumed = 0;
++            let context = if numbers && body.starts_with(|c: char| c.is_ascii_digit()) {
++                score_or_fraction(body, previous, before, following, british)
++                    .map(|value| (value, 0))
++                    .or_else(|| duration(body, next, british))
++            } else { None };
++            let replacement = if let Some((text, extra)) = context {
++                if extra > 0 { consumed = span.len() - token.len() + extra; }
++                Some(Cow::Owned(text))
++            } else if numbers && body.starts_with(|c: char| c.is_ascii_digit())
++                && body.strip_suffix("mAh").or_else(|| body.strip_suffix("kWh"))
++                    .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'.' | b','))) {
++                let (amount, unit) = body.split_at(body.len() - 3);
++                Some(Cow::Owned(format!("{amount} {unit}")))
++            } else if numbers && body == "m" && following.trim_end_matches(['.', ',', '!', '?', ')', ']']) == "Ah"
++                && previous.ends_with(|c: char| c.is_ascii_digit()) {
++                consumed = span.len() - token.len() + next.len() - next.trim_start().len() + 2;
++                Some(Cow::Borrowed("mAh"))
++            } else if numbers && body.contains(':') {
+                 clock(body, standalone, previous, before).map(Cow::Owned)
+             } else {
+-                let next = &input[offset + span.len()..];
+                 let number = (numbers && body.starts_with(|c: char| c.is_ascii_digit()))
+                     .then(|| quantity(body, standalone, previous, before,
+                                       next.split_whitespace().next().unwrap_or(""), british))
+@@ -169,7 +261,7 @@ pub(super) fn rewrite(input: &str, numbers: bool, words: bool, british: bool) ->
+                 let start = offset + token.len() - content.len();
+                 output.push_str(&input[copied..start]);
+                 output.push_str(&replacement);
+-                copied = start + body.len();
++                copied = offset + token.len() - content.len() + body.len() + consumed;
+             }
+             before = previous;
+             previous = token;
+@@ -188,6 +280,36 @@ pub(super) fn rewrite(input: &str, numbers: bool, words: bool, british: bool) ->
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn context_for_desktop_reading() {
++        for locale in ["en-gb", "en-us"] {
++            let policy: super::super::Normalize = locale.parse().unwrap();
++            for (input, expected) in [
++                ("The score was 13:00. The fraction is 3/4.",
++                    "The score was thirteen to zero. The fraction is three quarters."),
++                ("The battery holds 5,000 mAh. The meter shows 9.5 kWh.",
++                    "The battery holds 5 thousand milliamp hours. The meter shows 9 point 5 kilowatt hours."),
++                ("Worked for 1m 39s", "Worked for one minute thirty-nine seconds"),
++                ("1h 2m 1s", "one hour two minutes one second"),
++                ("1h 2m03s.", "one hour two minutes three seconds."),
++                ("1m 39s, then 2m 8s.", "one minute thirty-nine seconds, then two minutes eight seconds."),
++                ("The score was 13:25.", "The score was thirteen to twenty-five."),
++                ("2m07s", "two minutes seven seconds"),
++                ("The score is 2:1.", "The score is two to one."),
++                ("A fraction of 2/3.", "A fraction of two thirds."),
++                ("5,000 m Ah", "5 thousand milliamp hours"),
++                ("5000mAh", "5 thousand milliamp hours"),
++                ("1 kWh", "1 kilowatt hour"),
++                ("The time is 13:00.", "The time is 13 hundred."),
++                ("The ratio is 3/4.", "The ratio is 3/4."),
++                ("1m of cable", "1m of cable"),
++                ("1m 99s", "1m 99s"),
++            ] {
++                assert_eq!(policy.apply(input), expected, "{locale}: {input}");
++            }
++        }
++    }
++
+     #[test]
+     fn leaves_digits_for_upstream_english_rules() {
+         for policy in ["en-us", "en-gb"].map(|locale| locale.parse::<super::super::Normalize>().unwrap()) {
+@@ -302,7 +424,7 @@ mod tests {
+             "NASA US AI", "Machine", "Washingtonian", "machine-readable", "https://x.test/PIANO",
+             "PIANO@example.com", "C:\\PIANO", "£35.17", "3.14", "34%", "34 kg", "00034", "7",
+             "v13.25.1", "13:99.", "3:25", "Psalm 13:25.", "The ratio is 13:25.",
+-            "The ratio at 13:25", "The score was 13:25.", "ID-34", "1-800-123-4567", "at 3:30 PM",
++            "The ratio at 13:25", "ID-34", "1-800-123-4567", "at 3:30 PM",
+             "13:25:41", "34 035",
+         ] {
+             assert!(matches!(rewrite(input, true, true, true), Cow::Borrowed(value) if value == input), "{input}");
+diff --git a/ptts/src/preprocess/rewrite/numbers.rs b/ptts/src/preprocess/rewrite/numbers.rs
+index dab3ed8..ed614f1 100644
+--- a/ptts/src/preprocess/rewrite/numbers.rs
++++ b/ptts/src/preprocess/rewrite/numbers.rs
+@@ -174,7 +174,9 @@ pub(super) fn after(prev: Option<&str>, word: &str) -> Option<String> {
+         "hp" => "horsepower",
+         "m" if one => "meter",
+         "m" => "meters",
++        "mAh" if one => "milliamp hour",
+         "mAh" => "milliamp hours",
++        "kWh" if one => "kilowatt hour",
+         "kWh" => "kilowatt hours",
+         "ml" | "mL" if one => "milliliter",
+         "ml" | "mL" => "milliliters",

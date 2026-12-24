@@ -107,3 +107,48 @@ class EnglishNotationTests(unittest.TestCase):
         finally:
             plugin.terminate()
         self.assertFalse(self.filter.handlers)
+
+    def test_scores_fractions_units_and_durations_before_symbol_processing(self):
+        self.forms.update({
+            "5,000 mAh": "5 thousand milliamp hours",
+            "9.5 kWh": "9 point 5 kilowatt hours",
+            "1 mAh": "1 milliamp hours",
+            "01/07 to 30/09": "the 1st of July to the 30th of September",
+        })
+        cases = [
+            ("The score was 13:00. The fraction is 3/4.",
+             "The score was 13 to zero. The fraction is 3 quarters."),
+            ("The battery holds 5,000 mAh. The meter shows 9.5 kWh.",
+             "The battery holds 5 thousand milliamp hours. The meter shows 9 point 5 kilowatt hours."),
+            ("Worked for 1m 39s", "Worked for 1 minute 39 seconds"),
+            ("1h 5m 20s", "1 hour 5 minutes 20 seconds"),
+            ("2m07s", "2 minutes 7 seconds"),
+            ("1m 1s", "1 minute 1 second"),
+            ("The score is 2:1.", "The score is 2 to 1."),
+            ("The fraction is 2/3.", "The fraction is 2 thirds."),
+            ("Add 3/4 cup of milk.", "Add 3 quarters cup of milk."),
+            ("5,000mAh and 5,000 m Ah", "5 thousand milliamp hours and 5 thousand milliamp hours"),
+            ("1 mAh", "1 milliamp hour"),
+            ("From 01/07 to 30/09.", "From the 1st of July to the 30th of September."),
+        ]
+        for lang in ("en_GB", "en_US"):
+            self.active.language = lang
+            self.calls.clear()
+            for text, expected in cases:
+                with self.subTest(language=lang, text=text):
+                    self.assertEqual(self.module.filter_notation([text]), [expected])
+            self.assertTrue(all(british == (lang == "en_GB") for _, british in self.calls))
+
+    def test_ambiguous_notation_and_non_english_pass_through(self):
+        original = [
+            "The time is 13:00.", "13:25", "13:00 UTC", "1m of cable", "3/4",
+            "The ratio is 3/4.", "1m 99s", "a1m 39s", "12m 30sec", "https://example.org/3/4",
+            "2026/3/4", "A5000mAh", "5,000 mAhX", "10 m", "The score is 13:00:05.", "1m 39s.md",
+        ]
+        self.assertIs(self.module.filter_notation(original), original)
+        examples = ["The score was 13:00. The fraction is 3/4.", "5,000 mAh", "1m 39s"]
+        for lang in ("ar", "fr", "pl", "hi", "de", "pt", "it", "es", "ja", "ko", "fi", "sv", "no", "nl"):
+            sequence = [Language(lang), *examples]
+            self.assertIs(self.module.filter_notation(sequence), sequence)
+        spelling = [CharacterMode(True), *examples, CharacterMode(False)]
+        self.assertIs(self.module.filter_notation(spelling), spelling)
