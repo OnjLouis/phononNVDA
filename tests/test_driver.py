@@ -411,6 +411,39 @@ def wait_for(predicate):
 
 
 class DriverTests(unittest.TestCase):
+    def test_marked_arabic_and_korean_emoji(self):
+        for language, expected in [
+            ("ar", "وجه بابتسامة عريضة"),
+            ("fi", "leveä hymy"),
+            ("hi", "दाँत दिखाता चेहरा"),
+            ("it", "faccina con un gran sorriso"),
+            ("ja", "にっこり笑う"),
+            ("ko", "활짝 웃는 얼굴"),
+            ("nl", "grijnzend gezicht"),
+            ("no", "glisefjes"),
+            ("pl", "szeroko uśmiechnięta twarz"),
+            ("sv", "ansikte med stort leende"),
+        ]:
+            with self.subTest(language=language):
+                self.assertEqual(driver_module._prepare_text("😀", language, "text", partial=False), expected)
+                self.assertEqual(driver_module._prepare_text("A😀B", language, "text", partial=False), "A " + expected + " B")
+                self.assertEqual(driver_module._prepare_text("1 # *", language, "text", partial=False), "1 # *")
+        self.assertEqual(driver_module._prepare_text("1️⃣", "ja", "text", partial=False), "囲み数字: 1")
+        self.assertEqual(driver_module._prepare_text("👩‍💻", "ar", "text", partial=False), "عالِمة تكنولوجيا")
+        from synthDrivers.phononLocal._sequence import isolated_arabic_prompt, character_prompt, events
+        for glyph, name in [["بَ","بَاء فَتْحَة!"],["بِ","بَاء كَسْرَة!"],["بُ","بَاء ضَمَّة!"],["بّ","بَاء شَدَّة!"],["بٌ","بَاء تَنْوِين الضَّمّ!"],["بْ","بَاء سُكُون!"],["بًّ","بَاء شَدَّة تَنْوِين الفَتْح!"],["بِّ","بَاء شَدَّة كَسْرَة!"],["ٍ","تَنْوِين الكَسْر!"],["ر","رَاء!"]]:
+            self.assertEqual(isolated_arabic_prompt(glyph, "ar"), name)
+            self.assertEqual(character_prompt(glyph, "ar"), name)
+            self.assertIsNone(isolated_arabic_prompt(glyph, "en"))
+        self.assertIsNone(isolated_arabic_prompt("كَتَبَ", "ar"))
+        self.assertEqual(events([commands.CharacterModeCommand(True), "بَ بِ بُ بّ بٌ"], 50),
+                         [("character", x) for x in "بَ بِ بُ بّ بٌ".split()])
+        self.assertEqual(driver_module._prepare_text("안녕😀오늘", "ko", "text", partial=False),
+                         "안녕 활짝 웃는 얼굴 오늘")
+        self.assertEqual(driver_module._prepare_text("👩🏽‍💻 🇰🇷", "ko", "text", partial=False),
+                         "여자 기술 전문가: 갈색 피부 깃발: 대한민국")
+        self.assertEqual(driver_module._prepare_text("😀", "en", "text", partial=False), "😀")
+
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
         self.addCleanup(self.folder.cleanup)

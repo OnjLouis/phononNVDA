@@ -17,7 +17,7 @@ from synthDriverHandler import SynthDriver as BaseSynth, VoiceInfo, synthDoneSpe
 
 from ._audio import PAUSE_LENGTHS, JoinedSpeechEdges, PauseAdjuster, Processor, Treble, boost_pcm, percent, prepare_volume_boost
 from ._runtime import BASE_LANGUAGES, Engine, MODEL, NativeError, SAMPLE_RATE, WINDOWS, available, import_locales, language, language_models
-from ._sequence import character_prompt, events, expand_control_abbreviation, input_help_context, isolated_arabic_prompt, portuguese_position_prompt, route_fallback, short_prompt
+from ._sequence import character_prompt, chunks, events, expand_control_abbreviation, input_help_context, isolated_arabic_prompt, portuguese_position_prompt, route_fallback, short_prompt
 from ._tagged import TaggedEngines, resolve_voice
 from . import _imports, _onsets, _polish_numbers, _runtime, _settings
 from ._voice_languages import GROUPS, MODEL_GROUPS, normalise
@@ -43,6 +43,9 @@ def _prompt_temperature(variation, text, locale, *, spelling):
 
 
 def _prepare_text(text, locale, kind, *, partial):
+    if locale in ("ar", "fi", "hi", "it", "ja", "ko", "nl", "no", "pl", "sv", "nb"):
+        from ._korean_emoji import expand
+        text = expand(text, locale)
     if not partial and locale == "pl" and kind in ("text", "primary", "fallback"):
         expanded = _polish_numbers.expand(text)
         return expanded if len(expanded) <= _runtime.MAX_INPUT else text
@@ -617,7 +620,10 @@ class SynthDriver(BaseSynth):
                             and _onsets.eligible(spoken)):
                         _onsets.speak(engine, spoken, target_voice, speech_locale, epoch, consume)
                     else:
-                        engine.speak(spoken, target_voice, speech_locale, epoch, consume)
+                        for segment in chunks(spoken) if speech_locale == "ko" else (spoken,):
+                            if not self._current(epoch):
+                                return
+                            engine.speak(segment, target_voice, speech_locale, epoch, consume)
                 if self._current(epoch):
                     tail = processor.finish()
                     if pauses is not None:

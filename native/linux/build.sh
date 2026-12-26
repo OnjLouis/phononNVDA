@@ -45,11 +45,13 @@ apply "$patches/ptts-upstream-english-482.patch"
 apply "$patches/ptts-upstream-english-482-order.patch"
 apply "$patches/ptts-upstream-english-487-489.patch"
 apply "$patches/ptts-desktop-notation.patch"
+apply "$patches/ptts-upstream-ar-fr-0.10.2.patch"
 apply --directory=xn "$patches/xn-vulkan.patch"
 # The backend is the same in xn 0.2.11 and 0.2.15; the callers in ptts are not.
 apply --include='xn/*' "$patches/ptts-vulkan-adapters.patch"
 apply "$here/ptts-vulkan-adapters-v085.patch"
 apply "$here/ptts-nvda-host-notation.patch"
+apply "$patches/ptts-french-host-notation.patch"
 
 # Baseline x86-64, not the upstream native-CPU default; no build paths in the result.
 flags="-C target-cpu=x86-64"

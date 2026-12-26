@@ -18,14 +18,19 @@ here. Gradium makes the speech models and decides what to add to them.
 
 ## Changelog
 
+### 2.0.18 (Linux only)
+
+- All ten downloadable languages now read emoji names, including flags and joined emoji.
+- Improved Arabic letter names and vowel marks, and French number and date readings.
+
+[Download Phonon for LINDA](https://github.com/OnjLouis/phononNVDA/releases/download/linda-v2.0.18/phonon-linda-linux-x86_64-2.0.18.nvda-addon).
+
 ### 2.0.17 (Linux only)
 
 - English voices distinguish scores from times, read fractions in context and
   expand compact durations such as `1m 39s`.
 - Clearer dates, battery and energy units, chapter numbers and long identifiers.
   A bare slash pair can still be a date. Hyphens in addresses and options are preserved.
-
-[Download Phonon for LINDA](https://github.com/OnjLouis/phononNVDA/releases/download/linda-v2.0.17/phonon-linda-linux-x86_64-2.0.17.nvda-addon).
 
 ### 2.0.16 (Windows)
 

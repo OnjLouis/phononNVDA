@@ -94,6 +94,18 @@ contextual fractions, scores, durations and energy units with the existing
 sterling, British numbers and language regressions. The NVDA and LINDA
 speech filter preserves context before their symbol processing.
 
+Apply `ptts-upstream-ar-fr-0.10.2.patch` after `ptts-desktop-notation.patch`.
+It ports Gradium's [Arabic names](https://github.com/gradium-ai/xn-ptts/pull/500)
+and [French readings](https://github.com/gradium-ai/xn-ptts/pull/508)
+[updates](https://github.com/gradium-ai/xn-ptts/pull/512) from xn-ptts
+0.10.2 (MIT OR Apache-2.0). Keep the existing runtime and model files.
+The Arabic rule names an isolated letter but leaves marked input intact
+for the screen reader's spelling prompts. Run the Arabic and French
+preprocessing tests as well as the existing English and language checks.
+Apply `ptts-french-host-notation.patch` after the platform's existing
+`ptts-nvda-host-notation.patch` to retain French context before symbol
+processing. Older libraries pass French text through without the export.
+
 Build `ptts-ffi` in release mode with a Rust Windows toolchain. This candidate
 uses Rust 1.98.0's `x86_64-pc-windows-gnullvm` toolchain and LLVM-MinGW, with
 `-C target-cpu=x86-64-v3` and stripped symbols. Remap build paths when compiling

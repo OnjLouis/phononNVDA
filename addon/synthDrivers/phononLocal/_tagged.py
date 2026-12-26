@@ -10,6 +10,7 @@ import time
 from logHandler import log
 
 from ._runtime import NativeError
+from ._sequence import chunks
 
 
 ALTERNATE_LIMIT = 2
@@ -177,7 +178,10 @@ class TaggedEngines:
                     if not job.is_set():
                         eng = models[job.model]
                         eng.set_temperature(job.temperature)
-                        eng.speak(job.text, job.voice, job.locale, job, job.feed)
+                        for segment in chunks(job.text) if job.locale == "ko" else (job.text,):
+                            if job.is_set():
+                                break
+                            eng.speak(segment, job.voice, job.locale, job, job.feed)
                 except Exception as error:
                     job.error = error
                 finally:

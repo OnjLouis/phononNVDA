@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Pass vulnerable English notation to the native rules before NVDA expands symbols."""
+"""Pass vulnerable notation to the native rules before NVDA expands symbols."""
 import re
 
 import globalPluginHandler
@@ -66,7 +66,15 @@ def _format(match, native, british):
     return native(text, british)
 
 
-def _english(locale):
+_FRENCH = re.compile(
+    r"[\u00bc\u00bd\u00be\u00b2\u00b3€]|\d[/:\-‑]\d|\d[.,]\d|"
+    r"\b[A-Z]{1,4}[-‑]\d|\bvs\.?|\b(?:années|bd|av\.|fg\.|imp\.|Mt|c\.)\s|"
+    r"\b\d{1,2} h 0\d\b|\b[IVXL]+(?:e|er)?\b"
+)
+_EXTERNAL_SYNTAX = re.compile(r"[@\\]|://|(?:^|\s)[./~]|(?:^|\s)[a-zA-Z]+[/\\]|[a-zA-Z]+\.\w+\.\w+")
+
+
+def _locale(locale):
     return (locale or "").lower().replace("-", "_")
 
 
@@ -74,25 +82,30 @@ def filter_notation(sequence):
     synth = getSynth()
     if getattr(synth, "name", None) != "phononLocal":
         return sequence
-    default = _english(synth.language)
-    if default.split("_", 1)[0] != "en":
+    default = _locale(synth.language)
+    if default.split("_", 1)[0] not in ("en", "fr"):
         return sequence
 
-    from synthDrivers.phononLocal._runtime import format_english_notation
+    from synthDrivers.phononLocal._runtime import format_english_notation, format_french_notation
 
     locale = default
     spelling = False
     result = None
     for index, item in enumerate(sequence):
         if isinstance(item, LangChangeCommand):
-            locale = _english(item.lang) or default
+            locale = _locale(item.lang) or default
         elif isinstance(item, CharacterModeCommand):
             spelling = item.state
-        elif (isinstance(item, str) and not spelling and locale.split("_", 1)[0] == "en"
-              and len(item.strip()) > 1):
-            # Only these fragments need to travel before NVDA's symbol pass; leave all commands in place.
-            british = locale == "en_gb" or (locale == "en" and default == "en_gb")
-            text = _NOTATION.sub(lambda match: _format(match, format_english_notation, british), item)
+        elif isinstance(item, str) and not spelling and len(item.strip()) > 1:
+            language = locale.split("_", 1)[0]
+            if language == "en":
+                british = locale == "en_gb" or (locale == "en" and default == "en_gb")
+                text = _NOTATION.sub(lambda match: _format(match, format_english_notation, british), item)
+            elif language == "fr" and _FRENCH.search(item) and not _EXTERNAL_SYNTAX.search(item):
+                # Keep the surrounding words: a range, a score and a date can look alike.
+                text = format_french_notation(item)
+            else:
+                continue
             if text != item:
                 if result is None:
                     result = list(sequence)

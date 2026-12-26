@@ -148,6 +148,8 @@ def _is_single_key(text):
 
 def character_prompt(character, locale, *, input_help=False, voice_locale=None):
     character = unicodedata.normalize("NFC", character)
+    if locale == "ar" and (name := isolated_arabic_prompt(character, locale)):
+        return name
     if not _is_single_key(character):
         return None
     digit = unicodedata.decimal(character, None)
@@ -163,15 +165,38 @@ def character_prompt(character, locale, *, input_help=False, voice_locale=None):
     return name + "!" if name is not None else None
 
 
+_ARABIC_MARKS = {
+    "\u064b": "تَنْوِين الفَتْح", "\u064c": "تَنْوِين الضَّمّ", "\u064d": "تَنْوِين الكَسْر",
+    "\u064e": "فَتْحَة", "\u064f": "ضَمَّة", "\u0650": "كَسْرَة",
+    "\u0651": "شَدَّة", "\u0652": "سُكُون",
+}
+
+
 def isolated_arabic_prompt(text, locale):
-    # A typing echo may arrive without an explicit spelling command.
-    if locale != "ar":
+    if locale != "ar" or not text or len(text) > 4:
         return None
-    if text == "\u0627\u0654":
-        text = _HAMZA_ABOVE_ALIF
+    text = unicodedata.normalize("NFC", text)
+    if text == "ر":
+        return "رَاء!"
     if text in ("\u0621", _HAMZA_ABOVE_ALIF, "\u0629", "\u0649"):
         return _LETTER_PROMPTS["ar"][text]
-    return None
+    marks = [c for c in text if c in _ARABIC_MARKS]
+    if not marks:
+        return None
+    base = "".join(c for c in text if c not in _ARABIC_MARKS)
+    words = []
+    if base:
+        if len(base) != 1 or not "\u0600" <= base <= "\u06ff":
+            return None
+        name = {"ب": "بَاء", "ر": "رَاء"}.get(base) or _LETTER_PROMPTS["ar"].get(base) or key_name(base, "ar", None)
+        if not name:
+            return None
+        words.append(name.removesuffix("!"))
+    # Canonical order places the vowel first. Say the doubling before it.
+    if "\u0651" in marks:
+        words.append(_ARABIC_MARKS["\u0651"])
+    words.extend(_ARABIC_MARKS[c] for c in marks if c != "\u0651")
+    return " ".join(words) + "!"
 
 
 # Tested characters that can also arrive as standalone text, e.g. after a space.
@@ -341,8 +366,12 @@ def events(sequence, pitch, *, input_help=None, position=None):
     portuguese = True
 
     def flush():
+        if character_mode and any(any(c in _ARABIC_MARKS for c in part) for part in parts):
+            result.extend(("character", part) for part in parts)
+            parts.clear()
+            return
         text = " ".join(parts).strip()
-        kind = "character" if character_mode and _is_single_key(text) else "text"
+        kind = "character" if character_mode and (_is_single_key(text) or isolated_arabic_prompt(text, "ar")) else "text"
         if input_help and text:
             if _is_single_key(text):
                 kind = "key"
@@ -364,7 +393,13 @@ def events(sequence, pitch, *, input_help=None, position=None):
         if isinstance(item, str):
             count = position(item.strip()) if not character_mode and position is not None and portuguese else None
             if character_mode:
-                parts.extend(c for c in unicodedata.normalize("NFC", item) if not c.isspace())
+                for c in unicodedata.normalize("NFC", item):
+                    if c.isspace():
+                        continue
+                    if c in _ARABIC_MARKS and parts and "\u0600" <= parts[-1][0] <= "\u06ff":
+                        parts[-1] += c
+                    else:
+                        parts.append(c)
             elif count is not None:
                 before = len(result)
                 flush()

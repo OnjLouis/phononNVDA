@@ -222,21 +222,33 @@ def _library():
         if formatter is not None:
             formatter.restype = C.c_size_t
             formatter.argtypes = [C.c_char_p, C.c_size_t, C.c_bool, C.c_void_p, C.c_size_t]
+        french = getattr(library, "ptts_format_french_notation", None)
+        if french is not None:
+            french.restype = C.c_size_t
+            french.argtypes = [C.c_char_p, C.c_size_t, C.c_void_p, C.c_size_t]
         # The DLL's shared worker pool outlives individual model handles.
         _DLL = library
         return library
 
 
 def format_english_notation(text, british):
+    return _format_notation(text, "ptts_format_english_notation", british)
+
+
+def format_french_notation(text):
+    return _format_notation(text, "ptts_format_french_notation")
+
+
+def _format_notation(text, symbol, *options):
     try:
-        formatter = getattr(_library(), "ptts_format_english_notation", None)
+        formatter = getattr(_library(), symbol, None)
     except OSError:
         return text
     if formatter is None:
         return text
     data = text.encode("utf-8")
     output = C.create_string_buffer(256)
-    length = formatter(data, len(data), british, output, len(output))
+    length = formatter(data, len(data), *options, output, len(output))
     return output.raw[:length].decode("utf-8") if length else text
 
 

@@ -53,12 +53,17 @@ class EnglishNotationTests(unittest.TestCase):
             self.calls.append((text, british))
             return self.forms.get(text, text)
 
+        def format_french(text):
+            return getattr(self, "french_forms", {}).get(text, text)
+
         dependencies = {
             "globalPluginHandler": mock_module("globalPluginHandler", GlobalPlugin=Plugin),
             "synthDriverHandler": mock_module("synthDriverHandler", getSynth=lambda: self.active),
             "speech.commands": mock_module("speech.commands", CharacterModeCommand=CharacterMode, LangChangeCommand=Language),
             "speech.extensions": mock_module("speech.extensions", filter_speechSequence=self.filter),
-            "synthDrivers.phononLocal._runtime": mock_module("synthDrivers.phononLocal._runtime", format_english_notation=format_form),
+            "synthDrivers.phononLocal._runtime": mock_module(
+                "synthDrivers.phononLocal._runtime", format_english_notation=format_form,
+                format_french_notation=format_french),
         }
         mocked = patch.dict(sys.modules, dependencies)
         mocked.start()
@@ -107,6 +112,32 @@ class EnglishNotationTests(unittest.TestCase):
         finally:
             plugin.terminate()
         self.assertFalse(self.filter.handlers)
+
+    def test_french_context_and_spelling(self):
+        self.active.language = "fr_FR"
+        examples = {
+            "Le 03/02/2026.": "Le 3 février 2026.",
+            "3,5 M€.": "3 virgule 5 millions d'euros.",
+            "Ajoutez 1 ½ tasse.": "Ajoutez 1 et demi tasse.",
+            "La version 10.0.19045": "La version 10 point 0 point 19045",
+            "Les années 60": "Les années soixante",
+            "11 h 05": "11 h 5",
+            "INV-2026-144": "I N V, 2 0 2 6, 1 4 4",
+            "Le jardin fait 120 m².": "Le jardin fait 120 mètres carrés.",
+            "Paris vs. Lyon": "Paris contre Lyon",
+            "Prenez 1-2 comprimés": "Prenez 1 à 2 comprimés",
+        }
+        self.french_forms = examples
+        original = list(examples)
+        self.assertEqual(self.module.filter_notation(original), list(examples.values()))
+        for sequence in ([CharacterMode(True), "03/02/2026"], [Language("ar"), "INV-2026-144"],
+                         ["https://example.org/03/02/2026", "3/4", "nom@example.org", "1m 39s"]):
+            self.assertIs(self.module.filter_notation(sequence), sequence)
+        self.assertFalse(self.calls)
+        self.active.language = "en_GB"
+        switched = [Language("fr-FR"), "Paris vs. Lyon", Language(None), "14/03/2026"]
+        self.assertEqual(self.module.filter_notation(switched),
+                         [switched[0], "Paris contre Lyon", switched[2], "the 14th of March 2026"])
 
     def test_scores_fractions_units_and_durations_before_symbol_processing(self):
         self.forms.update({
