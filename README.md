@@ -18,6 +18,11 @@ here. Gradium makes the speech models and decides what to add to them.
 
 ## Changelog
 
+### 2.0.17 (Windows)
+
+- All ten downloadable languages now read emoji names, including flags and joined emoji.
+- Improved Arabic letter names and vowel marks, and French numbers, dates and abbreviations.
+
 ### 2.0.18 (Linux only)
 
 - All ten downloadable languages now read emoji names, including flags and joined emoji.

@@ -448,6 +448,10 @@ class DriverTests(unittest.TestCase):
         self.folder = tempfile.TemporaryDirectory()
         self.addCleanup(self.folder.cleanup)
         root = Path(self.folder.name)
+        # Installed language packs must not override the synthetic models in this fixture.
+        profile = patch.dict(os.environ, LOCALAPPDATA=str(root), XDG_DATA_HOME=str(root))
+        profile.start()
+        self.addCleanup(profile.stop)
         (root / "voices").mkdir()
         for name in ("Freya", "Pippa", "Zoey", "Juniper", "Nele", "Noa", "Rafaela"):
             (root / "voices" / (name + ".safetensors")).touch()
@@ -462,6 +466,10 @@ class DriverTests(unittest.TestCase):
         notice.items.clear(); done.items.clear()
         self.driver = driver_module.SynthDriver()
         self.addCleanup(self.driver.terminate)
+
+    def test_driver_uses_only_fixture_language_packs(self):
+        from synthDrivers.phononLocal._language_packs import model_root
+        self.assertTrue(model_root().is_relative_to(self.folder.name))
 
     def test_new_english_factory_voices_keep_existing_regional_filters(self):
         uk = ("Reuben", "Tilly")
