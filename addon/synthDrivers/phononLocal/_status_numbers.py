@@ -19,6 +19,9 @@ _LANGUAGES = {
     "pt": ("pt-PT", "por cento"), "sv": ("sv-SE", "procent"),
 }
 _CARDINAL = re.compile(r"0|[1-9][0-9]{0,3}")
+_FRENCH_POSITION = re.compile(
+    r"(0|[1-9][0-9]{0,5})[ \t\u00a0\u202f]+sur[ \t\u00a0\u202f]+([1-9][0-9]{0,5})(\.?)", re.I
+)
 _CLOCK = re.compile(r"([01]?[0-9]|2[0-3]):([0-5][0-9])(?::([0-5][0-9]))?")
 _PERCENT = re.compile(r"([^\d/\\%@:\r\n]{1,48}[:,]\s*)?([0-9]{1,3})\s*(\S.*?)")
 _BARS = re.compile(r"([0-5]) av ([1-5]) stolper")
@@ -75,6 +78,33 @@ def _spell(value, locale):
         dll.unum_close(handle)
 
 
+_SMALL_FR = ("zéro", "un", "deux", "trois", "quatre", "cinq", "six", "sept",
+             "huit", "neuf", "dix", "onze", "douze", "treize", "quatorze", "quinze", "seize")
+_TENS_FR = ("", "", "vingt", "trente", "quarante", "cinquante", "soixante")
+
+
+def _french_count(n, before_mille=False):
+    """LINDA has no Windows ICU. Only used for bounded French list counts."""
+    if n < 17:
+        return _SMALL_FR[n]
+    if n < 20:
+        return "dix-" + _SMALL_FR[n - 10]
+    if n < 80:
+        tens = min(n // 10, 6)
+        rest = n - 10 * tens
+        join = " et " if rest in (1, 11) else "-"
+        return _TENS_FR[tens] + (join + _french_count(rest) if rest else "")
+    if n < 100:
+        return "quatre-vingt" + ("-" + _french_count(n - 80) if n > 80 else "" if before_mille else "s")
+    if n < 1000:
+        head = (_SMALL_FR[n // 100] + " " if n >= 200 else "") + "cent"
+        if n % 100:
+            return head + " " + _french_count(n % 100, before_mille)
+        return head + ("s" if n >= 200 and not before_mille else "")
+    head = (_french_count(n // 1000, True) + " " if n >= 2000 else "") + "mille"
+    return head + (" " + _french_count(n % 1000) if n % 1000 else "")
+
+
 def prompt(text, language, voice_locale=None):
     if language not in _LANGUAGES or len(text) > 96 or not any(c.isdecimal() for c in text):
         return text
@@ -88,6 +118,19 @@ def prompt(text, language, voice_locale=None):
 
     if _CARDINAL.fullmatch(value):
         return words(value) or text
+    if language == "fr" and (match := _FRENCH_POSITION.fullmatch(value)):
+        index, total, ending = match.groups()
+        if int(index) > int(total):
+            return text
+        if sys.platform == "win32":
+            current, maximum = words(index), words(total)
+        else:
+            current, maximum = _french_count(int(index)), _french_count(int(total))
+        if not current or not maximum:
+            return text
+        # Separate longer counts so the voice doesn't swallow "sur" or repeat the total.
+        join = ", sur " if int(index) >= 100 else " sur "
+        return (current + join + maximum + ending).replace("-et-", " et ")
     if match := _CLOCK.fullmatch(value):
         parts = match.groups()
         spoken = [words(part) for part in parts if part is not None]

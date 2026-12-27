@@ -18,6 +18,10 @@ here. Gradium makes the speech models and decides what to add to them.
 
 ## Changelog
 
+### 2.0.18 (Windows) and 2.0.19 (Linux)
+
+- French voices now spell out list positions such as 11 sur 33 to help prevent skipped or repeated numbers.
+
 ### 2.0.17 (Windows)
 
 - All ten downloadable languages now read emoji names, including flags and joined emoji.
@@ -28,7 +32,7 @@ here. Gradium makes the speech models and decides what to add to them.
 - All ten downloadable languages now read emoji names, including flags and joined emoji.
 - Improved Arabic letter names and vowel marks, and French number and date readings.
 
-[Download Phonon for LINDA](https://github.com/OnjLouis/phononNVDA/releases/download/linda-v2.0.18/phonon-linda-linux-x86_64-2.0.18.nvda-addon).
+[Download Phonon for LINDA](https://github.com/OnjLouis/phononNVDA/releases/download/linda-v2.0.19/phonon-linda-linux-x86_64-2.0.19.nvda-addon).
 
 ### 2.0.17 (Linux only)
 

@@ -498,7 +498,7 @@ class Engine:
             if not self._select_import("phonon-draft", draft):
                 raise NativeError("Phonon could not preview the selected voice.")
         code = language(locale)
-        if WINDOWS:
+        if WINDOWS or code == "fr":
             text = status_number_prompt(text, code, VOICE_LOCALES.get(normalise(voice), locale))
         if code == "pt":
             text = _portuguese_number_prompt(text)
