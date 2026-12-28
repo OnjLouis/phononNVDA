@@ -114,6 +114,14 @@ def _named_date(match):
 
 
 _INTEGER = re.compile(r"(?:0|[1-9][0-9]{0,5})")
+# Match the engine's single-digit right operand so a time like 3:02 stays intact.
+# Polish 'do' takes the genitive, which bare digits do not reliably convey.
+_SCORE = re.compile(
+    r"(?<!\S)(?P<label>(?:wynik|proporcja|stosunek):?[ \t\u00a0]+)"
+    r"(?P<left>0|[1-9][0-9]{0,2})(?:[ \t\u00a0]*:[ \t\u00a0]*|[ \t\u00a0]+do[ \t\u00a0]+)"
+    r"(?P<right>[0-9])(?=[.,;!?]*(?:\s|\Z))",
+    re.IGNORECASE,
+)
 _VALUE = re.compile(r"([-−]?)(0|[1-9][0-9]{0,5})([.,;:!?]?)")
 _POSITION = re.compile(r"(?<!\S)([1-9][0-9]{0,2})[ \t\u00a0]+[zZ][ \t\u00a0]+([1-9][0-9]{0,2})([.,;:!?]?\s*)\Z")
 _ARCHITECTURE = re.compile(r"[xX](64|86)([.,;:!?]?)")
@@ -138,6 +146,10 @@ _UNITS = {"°c": "stopni Celsjusza", "km/h": "kilometrów na godzinę"}
 _ORDINAL_ENDINGS = {"edycja": "a", "próba": "a", "rocznica": "a", "urodziny": "e",
                     "miejsce": "e", "zawodnik": "", "odcinek": "", "rozdział": ""}
 _END = ".,;:!?"
+
+
+def _score(match):
+    return f"{match['label']}{_cardinal(int(match['left']))} do {_oblique(int(match['right']))}"
 
 
 def _application_caption(text):
@@ -277,6 +289,7 @@ def expand(text):
         return text.replace(stripped, words + end)
 
     text = _position(_DATE.sub(_named_date, text))
+    text = _SCORE.sub(_score, text)
     # Preserve spacing and match whole tokens to avoid rewriting parts of dates, prices, versions and URLs.
     parts = re.split(r"(\s+)", text)
     tokens = parts[::2]

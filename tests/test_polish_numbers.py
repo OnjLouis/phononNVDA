@@ -140,6 +140,30 @@ class PolishNumbersTests(unittest.TestCase):
             "2 z 3": "dwa z trzy",
         })
 
+    def test_polish_scores_and_ratios_inflect_the_second_number(self):
+        self.check({
+            "wynik 3:2": "wynik trzy do dwóch",
+            "Wynik: 3:2.": "Wynik: trzy do dwóch.",
+            "Końcowy wynik 3 do 2!": "Końcowy wynik trzy do dwóch!",
+            "proporcja 4:1": "proporcja cztery do jednego",
+            "Stosunek 4:3, wynik 1:0.": "Stosunek cztery do trzech, wynik jeden do zera.",
+            "WYNIK:\u00a0 0:0": "WYNIK:\u00a0 zero do zera",
+            "Wynik 10:4?": "Wynik dziesięć do czterech?",
+            "Wynik 101:9": "Wynik sto jeden do dziewięciu",
+            "wynik 3 : 2": "wynik trzy do dwóch",
+            "O 13:15 padł wynik 2:1.": "O 13:15 padł wynik dwa do jednego.",
+        })
+
+    def test_polish_scores_leave_ambiguous_numbers_alone(self):
+        examples = (
+            "3:2", "3 do 2", "Godzina 3:02", "Wynik 12:45", "Wynik 3:02", "Wynik 03:2",
+            "Wynik 1:2:3", "proporcja 4:1,5", "stosunek 4:1.2", "wynik 3:2%", "wynik 3:2.txt",
+            "wynik 3 do 2,5", "wynik 3 do 20", "wynik 1000:1", "wynik -3:2", "wynik\n3:2",
+            "wynik 3\ndo 2", "wynik 3:2a", "mój-wynik 3:2", "https://example.org/wynik 3:2",
+            "Wynik 3 z 63", "Wynik 1/2 litra", "Wynik 3:2/4", "Wynik 3:2-1",
+        )
+        self.check({text: text for text in examples})
+
     def test_dates_with_named_months(self):
         self.check({
             "W sobotę 21 marca 2026 roku na dworcu w Bytomiu zebrała się grupa miłośników radia.":
