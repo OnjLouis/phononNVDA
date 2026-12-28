@@ -1,0 +1,77 @@
+diff --git a/ptts-ffi/src/lib.rs b/ptts-ffi/src/lib.rs
+--- a/ptts-ffi/src/lib.rs
++++ b/ptts-ffi/src/lib.rs
+@@ -66,6 +66,23 @@ pub type PttsFrameFn = extern "C" fn(*const f32, usize, *mut c_void) -> bool;
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn ptts_format_english_notation(
+     input: *const u8, length: usize, british: bool, output: *mut u8, capacity: usize,
++) -> usize {
++    unsafe { format_notation(input, length, if british { "en-gb" } else { "en" }, output, capacity) }
++}
++
++/// Format a French fragment before the host processes symbols.
++///
++/// # Safety
++/// The input and output must satisfy the same buffer contract as the English formatter.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn ptts_format_french_notation(
++    input: *const u8, length: usize, output: *mut u8, capacity: usize,
++) -> usize {
++    unsafe { format_notation(input, length, "fr", output, capacity) }
++}
++
++unsafe fn format_notation(
++    input: *const u8, length: usize, lang: &str, output: *mut u8, capacity: usize,
+ ) -> usize {
+     const MAX_NOTATION_BYTES: usize = 128;
+     if input.is_null() || output.is_null() || !(1..=MAX_NOTATION_BYTES).contains(&length) {
+@@ -74,7 +91,7 @@ pub unsafe extern "C" fn ptts_format_english_notation(
+     guarded(|| {
+         let input = std::str::from_utf8(unsafe { std::slice::from_raw_parts(input, length) })
+             .map_err(|e| e.to_string())?;
+-        let policy: ptts::preprocess::Normalize = (if british { "en-gb" } else { "en" })
++        let policy: ptts::preprocess::Normalize = lang
+             .parse::<ptts::preprocess::Normalize>().map_err(|e| e.to_string())?;
+         let result = policy.apply(input);
+         if result.is_empty() || result == input || result.len() > capacity {
+@@ -85,6 +102,27 @@ pub unsafe extern "C" fn ptts_format_english_notation(
+     }).unwrap_or(0)
+ }
+ 
++#[cfg(test)]
++mod notation_tests {
++    use super::*;
++
++    #[test]
++    fn host_notation_is_bounded_and_language_specific() {
++        let text = "Le 03/02/2026.";
++        let mut buf = [0u8; 256];
++        let n = unsafe { ptts_format_french_notation(text.as_ptr(), text.len(), buf.as_mut_ptr(), buf.len()) };
++        assert_eq!(std::str::from_utf8(&buf[..n]).unwrap(), "Le 3 février 2026.");
++        let n = unsafe { ptts_format_french_notation(text.as_ptr(), text.len(), buf.as_mut_ptr(), 1) };
++        assert_eq!(n, 0);
++        let invalid = [0xffu8];
++        let n = unsafe { ptts_format_french_notation(invalid.as_ptr(), 1, buf.as_mut_ptr(), buf.len()) };
++        assert_eq!(n, 0);
++        let long = [b'a'; 129];
++        let n = unsafe { ptts_format_french_notation(long.as_ptr(), long.len(), buf.as_mut_ptr(), buf.len()) };
++        assert_eq!(n, 0);
++    }
++}
++
+ thread_local! {
+     /// The last `ptts_new` failure on this thread. Thread-local, so a failure elsewhere cannot
+     /// free the string a caller is still reading.
+diff --git a/ptts-ffi/include/ptts.h b/ptts-ffi/include/ptts.h
+--- a/ptts-ffi/include/ptts.h
++++ b/ptts-ffi/include/ptts.h
+@@ -46,6 +46,9 @@ bool ptts_speak(PttsHandle *h, const char *text, PttsFrameFn cb, void *user, Ptt
+ /// Returns bytes written without a trailing NUL, or zero if no replacement is available.
+ size_t ptts_format_english_notation(const uint8_t *input, size_t length, bool british,
+                                    uint8_t *output, size_t capacity);
++/// Same buffer contract, preserving the surrounding French words for context.
++size_t ptts_format_french_notation(const uint8_t *input, size_t length,
++                                   uint8_t *output, size_t capacity);
+ /// NUL-separated voice names, ending in a second NUL. Borrowed.
+ const char *ptts_voices(const PttsHandle *h);
+ bool ptts_set_voice(PttsHandle *h, const char *name);

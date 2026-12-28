@@ -1,0 +1,686 @@
+diff --git a/ptts/src/preprocess/english_reading.rs b/ptts/src/preprocess/english_reading.rs
+index 63ce7a7..3d78038 100644
+--- a/ptts/src/preprocess/english_reading.rs
++++ b/ptts/src/preprocess/english_reading.rs
+@@ -37,6 +37,7 @@ fn clock(body: &str, standalone: bool, previous: &str, before: &str) -> Option<S
+     if (hour != 0 && hour <= 12) || !(in_context || standalone) {
+         return None;
+     }
++    if hour == 0 && minute == 0 { return Some("midnight".to_owned()); }
+     let hour = cardinal(hour);
+     Some(match minute {
+         0 => format!("{hour} hundred"),
+@@ -120,7 +121,11 @@ fn quantity(body: &str, whole: bool, previous: &str, before: &str, next: &str, b
+     let calendar_day = (1..=31).contains(&value) && (is(MONTHS, previous) || is(MONTHS, next));
+     let clock_hour = (1..=12).contains(&value) && is(&["am", "a.m", "pm", "p.m"], next);
+     // The upstream rules need the original digits for these symbols, units and years.
+-    if matches!(previous, "<" | ">") || matches!(next, "hp" | "m") || established_year
++    let counting = is(COUNT_CUES, previous)
++        || (is(&["is", "was"], previous) && is(&["total", "count"], before));
++    let identifier = super::rewrite::is_english_identifier(body);
++    if (identifier && !counting)
++        || matches!(previous, "<" | ">") || matches!(next, "hp" | "m" | "L" | "ml" | "mL" | "kWh" | "mAh") || established_year
+         || structured(previous) || structured(next) || area || next.contains('/')
+         || super::SLASH_UNITS.contains(&next) || calendar_day || clock_hour
+     {
+@@ -129,8 +134,7 @@ fn quantity(body: &str, whole: bool, previous: &str, before: &str, next: &str, b
+     // A short four-digit tail needs British "and", including years such as 2026.
+     // Keep other ungrouped large numbers subject to the existing context checks.
+     let short_thousands = (1_000..10_000).contains(&value) && (1..100).contains(&(value % 1_000));
+-    let large_quantity = british && (short_thousands || whole || grouped || is(COUNT_CUES, previous)
+-        || (is(&["is", "was"], previous) && is(&["total", "count"], before))
++    let large_quantity = (identifier && counting) || british && (short_thousands || whole || grouped || counting
+         || (previous.is_empty() && !next.is_empty() && next.bytes().all(|b| b.is_ascii_alphabetic())));
+     ((!whole || value >= 10) && (value < 1_000 || (value <= MAX && large_quantity)))
+         .then(|| cardinal_words(value, british))
+diff --git a/ptts/src/preprocess/rewrite/abbreviations.rs b/ptts/src/preprocess/rewrite/abbreviations.rs
+index 32ee3da..6f8bc62 100644
+--- a/ptts/src/preprocess/rewrite/abbreviations.rs
++++ b/ptts/src/preprocess/rewrite/abbreviations.rs
+@@ -212,11 +212,29 @@ pub(super) fn abbreviations(word: &str, lang: Lang) -> Option<String> {
+ }
+ 
+ /// English abbreviations read by the words around them: "fl. oz." is "fluid ounces", "fl." after
+-/// a floor's number "floor", and "Est." before a year "Established".
++/// a floor's number "floor", "Est." before a year "Established", and "St." after a name and not
++/// before one "Street" ("Main St.", but "St. Louis"). A Roman numeral after "Chapter", "Part",
++/// "War" and the like is read as a number, "Chapter IV" as "Chapter 4".
+ pub(super) fn english(prev: Option<&str>, words: &[&str]) -> Option<(String, usize)> {
+     let first = *words.first()?;
+     let next = words.get(1).map(|w| split_suffix(w));
++    let capitalized = |w: &str| w.chars().next().is_some_and(|c| c.is_ascii_uppercase());
++    if let Some(prev) = prev
++        && ROMAN_AFTER.contains(&split_suffix(prev).0)
++        && let (body, end) = split_suffix(first)
++        && let Some(n) = roman(body)
++    {
++        return Some((format!("{n}{end}"), 1));
++    }
+     match split_suffix(first) {
++        ("St", end)
++            if end.starts_with('.')
++                && prev.is_some_and(capitalized)
++                && next.is_none_or(|(body, _)| !capitalized(body)) =>
++        {
++            let end = if next.is_some() { &end[1..] } else { end };
++            Some((format!("Street{end}"), 1))
++        }
+         ("fl", ".") if next.is_some_and(|(body, _)| body == "oz") => {
+             let end = next?.1;
+             Some((format!("fluid ounces{}", end.strip_prefix('.').unwrap_or(end)), 2))
+@@ -233,6 +251,34 @@ pub(super) fn english(prev: Option<&str>, words: &[&str]) -> Option<(String, usi
+     }
+ }
+ 
++/// The words a Roman numeral is a number after, capitalized as in a title: "Chapter IV", "World
++/// War II". A lower case "chapter I" may be the pronoun.
++const ROMAN_AFTER: &[&str] = &[
++    "Chapter", "Part", "Volume", "Vol.", "Book", "Act", "Article", "Phase", "Episode", "Season",
++    "War", "Section", "Appendix", "Stage", "Round", "Level", "Tier",
++];
++
++/// The value of a Roman numeral up to 89 written the usual way, "IV", "XIV"; a single letter only
++/// for "I", "V" and "X".
++fn roman(s: &str) -> Option<u32> {
++    let value = |c| match c {
++        'I' => Some(1),
++        'V' => Some(5),
++        'X' => Some(10),
++        'L' => Some(50),
++        _ => None,
++    };
++    let values = s.chars().map(value).collect::<Option<Vec<u32>>>()?;
++    let n = values.iter().enumerate().fold(0, |n, (i, &v)| match values.get(i + 1) {
++        Some(&w) if w > v => n - v as i32,
++        _ => n + v as i32,
++    });
++    let n = u32::try_from(n).ok().filter(|n| (1..90).contains(n))?;
++    let tens = ["", "X", "XX", "XXX", "XL", "L", "LX", "LXX", "LXXX"][n as usize / 10];
++    let ones = ["", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX"][n as usize % 10];
++    (format!("{tens}{ones}") == s && s != "L").then_some(n)
++}
++
+ /// Whether `word` names a floor: "3rd", "ground", "top".
+ fn floor_number(word: &str) -> bool {
+     let word = word.to_lowercase();
+@@ -311,6 +357,19 @@ mod tests {
+         assert_eq!(en(Some("ground"), &["fl.,", "then"]), Some(("floor,".into(), 1)));
+         assert_eq!(en(Some("the"), &["fl."]), None);
+         assert_eq!(en(None, &["Est.", "1998."]), Some(("Established".into(), 1)));
++        assert_eq!(en(Some("Main"), &["St."]), Some(("Street.".into(), 1)));
++        assert_eq!(en(Some("Main"), &["St.", "now"]), Some(("Street".into(), 1)));
++        assert_eq!(en(Some("Main"), &["St.,", "now"]), Some(("Street,".into(), 1)));
++        assert_eq!(en(Some("Visit"), &["St.", "Louis"]), None);
++        assert_eq!(en(Some("on"), &["St."]), None);
++        assert_eq!(en(Some("Chapter"), &["IV"]), Some(("4".into(), 1)));
++        assert_eq!(en(Some("War"), &["II."]), Some(("2.".into(), 1)));
++        assert_eq!(en(Some("War"), &["I"]), Some(("1".into(), 1)));
++        assert_eq!(en(Some("Part"), &["XIV"]), Some(("14".into(), 1)));
++        assert_eq!(en(Some("chapter"), &["I"]), None);
++        assert_eq!(en(Some("Chapter"), &["IIII"]), None);
++        assert_eq!(en(Some("Chapter"), &["L"]), None);
++        assert_eq!(en(Some("Chapter"), &["Seven"]), None);
+         assert_eq!(en(None, &["Est.", "arrival"]), None);
+         assert_eq!(ranks(&["Lt", "Col", "Vann"], Lang::En), Some(("Lieutenant Colonel".into(), 2)));
+         assert_eq!(ranks(&["Lt", "Vann"], Lang::En), None);
+diff --git a/ptts/src/preprocess/rewrite/codes.rs b/ptts/src/preprocess/rewrite/codes.rs
+index dea24c3..f5176ed 100644
+--- a/ptts/src/preprocess/rewrite/codes.rs
++++ b/ptts/src/preprocess/rewrite/codes.rs
+@@ -8,6 +8,9 @@ use crate::preprocess::{Lang, Rules};
+ 
+ /// A file name, a path or a code, read out in `lang`.
+ pub(super) fn codes(word: &str, lang: Lang) -> Option<String> {
++    if lang == Lang::En {
++        return english_letters(word);
++    }
+     letters::names(lang)?;
+     let (body, suffix) = split_suffix(word);
+     // Finnish inflects a name or a code after a colon ("AB-4471-Z:n", "B12:ssa"). The ending
+@@ -27,6 +30,33 @@ pub(super) fn codes(word: &str, lang: Lang) -> Option<String> {
+     Some(format!("{read}{suffix}"))
+ }
+ 
++/// The letters of an English dash code spelled one by one, so the model reads them as letters
++/// and not as a word: "INV-00928" becomes "I N V-00928". A part of two or three capitals is
++/// spelled, and one of four without a vowel; "SAVE-20" stays.
++fn english_letters(word: &str) -> Option<String> {
++    let (body, end) = split_suffix(word);
++    let mut parts = body.split('-');
++    let first = parts.next()?;
++    let code = first.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
++        && parts.clone().count() > 0
++        && parts.all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric()))
++        && body.bytes().any(|b| b.is_ascii_digit());
++    if !code {
++        return None;
++    }
++    let spell = |p: &str| {
++        let caps = p.bytes().all(|b| b.is_ascii_uppercase());
++        let vowel = p.contains(['A', 'E', 'I', 'O', 'U']);
++        match p.len() {
++            2 | 3 if caps => p.chars().map(String::from).collect::<Vec<_>>().join(" "),
++            4 if caps && !vowel => p.chars().map(String::from).collect::<Vec<_>>().join(" "),
++            _ => p.to_string(),
++        }
++    };
++    let read = body.split('-').map(spell).collect::<Vec<_>>().join("-");
++    (read != body).then(|| format!("{read}{end}"))
++}
++
+ /// The characters an address, a path or a file name is made of.
+ fn address_char(c: char) -> bool {
+     c.is_ascii_alphanumeric() || "._-/@:+".contains(c)
+@@ -342,8 +372,8 @@ mod tests {
+         for input in declined {
+             assert_eq!(codes(input, Lang::Fi), None, "{input:?}");
+         }
+-        // The serving stack's languages keep its rules.
+-        assert_eq!(codes("AB-4471-Z", Lang::En), None);
++        // The serving stack's languages keep its rules; English spells a code's letters alone.
++        assert_eq!(codes("AB-4471-Z", Lang::En).as_deref(), Some("A B-4471-Z"));
+         assert_eq!(codes("report.pdf", Lang::De), None);
+     }
+ 
+@@ -370,4 +400,23 @@ mod tests {
+         assert_eq!(within("IDは1,500円です", Lang::Ja, rules), None);
+         assert_eq!(within("ABC123です", Lang::Ja, rules), None);
+     }
++
++    #[test]
++    fn english_code_letters_are_spelled() {
++        let cases = [
++            ("INV-00928", Some("I N V-00928")),
++            ("KT-738-RP.", Some("K T-738-R P.")),
++            ("BLK-M-2024", Some("B L K-M-2024")),
++            ("HP-V2-114", Some("H P-V2-114")),
++            ("SAVE-20", None),
++            ("COVID-19", None),
++            ("B-52", None),
++            ("Wi-Fi", None),
++            ("UK-based", None),
++            ("Q3-2026", None),
++        ];
++        for (input, expected) in cases {
++            assert_eq!(codes(input, Lang::En).as_deref(), expected, "{input:?}");
++        }
++    }
+ }
+diff --git a/ptts/src/preprocess/rewrite/local_dates.rs b/ptts/src/preprocess/rewrite/local_dates.rs
+index 5687244..6eb3350 100644
+--- a/ptts/src/preprocess/rewrite/local_dates.rs
++++ b/ptts/src/preprocess/rewrite/local_dates.rs
+@@ -331,7 +331,9 @@ const NOT_BEFORE_A_DATE: &[&str] = &[
+ /// Swedish reads a date with "den" before it, which is added when the text has none.
+ pub(super) fn span(prev: Option<&str>, words: &[&str], lang: Lang) -> Option<(String, usize)> {
+     if lang == Lang::En {
+-        return english_hour_before_meridiem(words);
++        return english_hour_before_meridiem(words)
++            .or_else(|| english_time(prev, words))
++            .or_else(|| english_date_range(words));
+     }
+     let local = local(lang)?;
+     let word = *words.first()?;
+@@ -487,13 +489,85 @@ fn meridiem(s: &str) -> bool {
+     matches!(s.to_lowercase().as_str(), "am" | "pm" | "a.m" | "p.m" | "a.m." | "p.m.")
+ }
+ 
+-/// English dates with their year, read "the 14th of March 2026", which the models read as a
+-/// code, and a time on the hour joined to "am" or "pm", "9:00am" read "9 am". A date with
+-/// points, "15.11.2026", is always day first; one with slashes only when the day is past 12,
+-/// "14/03/2026", as "04/05/2026" may be American. ISO dates, "2026-03-14", only from 1900 to
+-/// 2099, so that codes of the same shape stay. A day and month without a year, and a time on
+-/// its own, "10:00", stay.
+-fn english(word: &str) -> Option<String> {
++/// The words after which an English time on the hour is a time of day, "at 10:00".
++const AT: &[&str] = &["at", "by", "until", "till", "before", "after", "since", "from", "between"];
++
++/// Time zones read letter by letter after a time, "17:00 CET".
++const ZONES: &[&str] = &[
++    "CET", "CEST", "UTC", "GMT", "BST", "EST", "EDT", "PST", "PDT", "CST", "CDT", "MST", "MDT",
++    "IST", "JST", "AEST", "AEDT",
++];
++
++/// An English time and the time zone after it. A time with seconds, "2:03:45", is read "2 oh 3
++/// 45". On the hour, 13 to 23 are read "18 hundred", "00:00" "midnight" and an hour with a
++/// leading zero "oh 6 hundred"; 1 to 12 are read "10 o'clock" after "at", "by", "until" and the
++/// like, before a time zone, or before "to" or "and" and another time. Elsewhere "10:00" stays,
++/// as it may be a duration ("set a timer to 5:00").
++fn english_time(prev: Option<&str>, words: &[&str]) -> Option<(String, usize)> {
++    let (body, end) = split_suffix(words.first()?);
++    let next = words.get(1).map(|w| split_suffix(w));
++    if next.is_some_and(|(b, _)| meridiem(b)) {
++        return None;
++    }
++    let zone = next.filter(|(b, _)| end.is_empty() && ZONES.contains(b));
++    let mut parts = body.split(':');
++    let (hour, minutes, seconds) = (parts.next()?, parts.next()?, parts.next());
++    let h = number(hour, 2)?;
++    let sixty = |s: &str| s.len() == 2 && number(s, 2).is_some_and(|n| n < 60);
++    if !sixty(minutes) || parts.next().is_some() || seconds.is_some_and(|s| !sixty(s)) {
++        return None;
++    }
++    let oh = |s: &str| match s.strip_prefix('0') {
++        Some(d) => format!("oh {d}"),
++        None => s.to_string(),
++    };
++    let then = words.get(2).map(|w| split_suffix(w).0);
++    let paired = end.is_empty()
++        && next.is_some_and(|(b, _)| ["to", "and", "until"].contains(&b.to_lowercase().as_str()))
++        && then.is_some_and(|t| {
++            t.split_once(':').is_some_and(|(h, m)| number(h, 2).is_some() && sixty(m))
++        });
++    let after_at = prev.is_some_and(|p| AT.contains(&split_suffix(p).0.to_lowercase().as_str()));
++    let read = match (seconds, minutes, h) {
++        (Some(seconds), _, _) => format!("{h} {} {}", oh(minutes), oh(seconds)),
++        (None, "00", 0) => "midnight".into(),
++        (None, "00", 13..=23) => format!("{h} hundred"),
++        (None, "00", 1..=12) if after_at || paired || zone.is_some() => format!("{h} o'clock"),
++        (None, "00", 1..=9) if hour.starts_with('0') => format!("oh {h} hundred"),
++        _ if zone.is_some() && h <= 23 => body.to_string(),
++        _ => return None,
++    };
++    match zone {
++        Some((zone, zone_end)) => {
++            let spelled: Vec<String> = zone.chars().map(String::from).collect();
++            Some((format!("{read} {}{zone_end}", spelled.join(" ")), 2))
++        }
++        None => Some((format!("{read}{end}"), 1)),
++    }
++}
++
++/// A range of English dates without a year whose second date shows they are day first: "01/07
++/// to 30/09" read "the 1st of July to the 30th of September".
++fn english_date_range(words: &[&str]) -> Option<(String, usize)> {
++    let [first, to, second, ..] = words else { return None };
++    let (from, ..) = two_digit_month(first)?;
++    let (body, end) = split_suffix(second);
++    let (until, ..) = two_digit_month(body).filter(|(d, _)| d.day > 12)?;
++    let to = split_suffix(to).0;
++    (["to", "until"].contains(&to) && split_suffix(first).1.is_empty()).then(|| {
++        (format!("{} {to} {}{end}", english_date(from, None), english_date(until, None)), 3)
++    })
++}
++
++/// A day and month with a slash and a month of two digits, "23/09", and what follows it.
++fn two_digit_month(word: &str) -> Option<(Date<'_>, &str)> {
++    let (body, end) = split_suffix(word);
++    let (date, _) = slashed(body)?;
++    (body.split_once('/')?.1.len() == 2).then_some((date, end))
++}
++
++/// An English date: "the 14th of March 2026", "the 23rd of September".
++fn english_date(date: Date, year: Option<&str>) -> String {
+     const MONTHS: [&str; 12] = [
+         "January",
+         "February",
+@@ -508,6 +582,25 @@ fn english(word: &str) -> Option<String> {
+         "November",
+         "December",
+     ];
++    let Date { day, month, .. } = date;
++    let th = match day {
++        1 | 21 | 31 => "st",
++        2 | 22 => "nd",
++        3 | 23 => "rd",
++        _ => "th",
++    };
++    let date = format!("the {day}{th} of {}", MONTHS[month - 1]);
++    year.map_or(date.clone(), |year| format!("{date} {year}"))
++}
++
++/// English dates, read "the 14th of March 2026", which the models read as a code, and a time
++/// on the hour joined to "am" or "pm", "9:00am" read "9 am". A date with points, "15.11.2026",
++/// is always day first. One with slashes only when that is sure: the day is past 12,
++/// "14/03/2026", or the same as the month, "03/03/2027", as "04/05/2026" may be American. A day
++/// and month without a year are read on the same terms when the month has two digits, "23/09",
++/// so that a fraction, "3/4", stays. ISO dates, "2026-03-14", only from 1900 to 2099, so that
++/// codes of the same shape stay.
++fn english(word: &str) -> Option<String> {
+     let (body, end) = split_suffix(word);
+     // "9:00am", "9:00p.m."
+     let lower = body.to_lowercase();
+@@ -517,20 +610,20 @@ fn english(word: &str) -> Option<String> {
+     {
+         return Some(format!("{hour} {}{end}", &body[at + 3..]));
+     }
++    // "23/09", "10/10".
++    if let Some((date, _)) = two_digit_month(body)
++        && (date.day > 12 || date.day == date.month)
++    {
++        return Some(format!("{}{end}", english_date(date, None)));
++    }
+     if body.contains('-') && !(body.starts_with("19") || body.starts_with("20")) {
+         return None;
+     }
+-    let Date { day, month, year } = full(body)?;
+-    if body.contains('/') && day <= 12 {
++    let date = full(body)?;
++    if body.contains('/') && date.day <= 12 && date.day != date.month {
+         return None;
+     }
+-    let th = match day {
+-        1 | 21 | 31 => "st",
+-        2 | 22 => "nd",
+-        3 | 23 => "rd",
+-        _ => "th",
+-    };
+-    Some(format!("the {day}{th} of {} {}{end}", MONTHS[month - 1], year?))
++    Some(format!("{}{end}", english_date(date, date.year)))
+ }
+ 
+ #[cfg(test)]
+@@ -676,7 +769,7 @@ mod tests {
+             ("15.11.2026.", Some("the 15th of November 2026.")),
+             ("22/02/2026", Some("the 22nd of February 2026")),
+             ("05.01.2027", Some("the 5th of January 2027")),
+-            ("01/01/2027,", None),
++            ("01/01/2027,", Some("the 1st of January 2027,")),
+             ("04/05/2026", None),
+             ("12/25/1990", None),
+             ("9:00am", Some("9 am")),
+@@ -691,7 +784,11 @@ mod tests {
+             ("1850-01-01", None),
+             ("2026-12-01T10:00", None),
+             ("2026-12", None),
+-            ("23/09", None),
++            ("23/09", Some("the 23rd of September")),
++            ("10/10.", Some("the 10th of October.")),
++            ("05/03", None),
++            ("3/4", None),
++            ("24/7", None),
+             ("31/02/2026", None),
+             ("00:00", None),
+             ("10:30", None),
+@@ -705,10 +802,45 @@ mod tests {
+     #[test]
+     fn english_hours_before_am_and_pm() {
+         assert_eq!(read_text("open at 9:00 am and 5:00 PM.", Lang::En), "open at 9 am and 5 PM.");
+-        assert_eq!(read_text("at 9:00 sharp", Lang::En), "at 9:00 sharp");
+         assert_eq!(read_text("at 13:00 pm", Lang::En), "at 13:00 pm");
+     }
+ 
++    #[test]
++    fn english_times() {
++        let cases = [
++            ("Ready at 18:00.", "Ready at 18 hundred."),
++            ("Deadline, 17:00.", "Deadline, 17 hundred."),
++            ("see you at 10:00.", "see you at 10 o'clock."),
++            ("at 9:00 sharp", "at 9 o'clock sharp"),
++            ("between 11:00 and 11:30", "between 11 o'clock and 11:30"),
++            ("11:00 to 11:30", "11 o'clock to 11:30"),
++            ("set for 06:00", "set for oh 6 hundred"),
++            ("at 08:00", "at 8 o'clock"),
++            ("at 00:00", "at midnight"),
++            ("set a timer to 5:00", "set a timer to 5:00"),
++            ("at 10:30", "at 10:30"),
++            ("It is 17:00 CET.", "It is 17 hundred C E T."),
++            ("10:00 GMT", "10 o'clock G M T"),
++            ("10:30 GMT", "10:30 G M T"),
++            ("The time was 2:03:45.", "The time was 2 oh 3 45."),
++            ("48:12", "48:12"),
++            ("2:75:00", "2:75:00"),
++        ];
++        for (input, expected) in cases {
++            assert_eq!(read_text(input, Lang::En), expected, "{input:?}");
++        }
++    }
++
++    #[test]
++    fn english_date_ranges() {
++        assert_eq!(
++            read_text("It covers 01/07 to 30/09.", Lang::En),
++            "It covers the 1st of July to the 30th of September."
++        );
++        assert_eq!(read_text("01/07 to 05/09", Lang::En), "01/07 to 05/09");
++        assert_eq!(read_text("1/7 to 30/9", Lang::En), "1/7 to 30/9");
++    }
++
+     #[test]
+     fn only_swedish_and_norwegian() {
+         for lang in [Lang::En, Lang::De, Lang::Fr, Lang::Nl, Lang::Fi] {
+diff --git a/ptts/src/preprocess/rewrite/numbers.rs b/ptts/src/preprocess/rewrite/numbers.rs
+index 84fb0d0..dab3ed8 100644
+--- a/ptts/src/preprocess/rewrite/numbers.rs
++++ b/ptts/src/preprocess/rewrite/numbers.rs
+@@ -111,12 +111,16 @@ fn serving(lang: Lang) -> bool {
+ }
+ 
+ /// Whether `body`, a plain run of seven or more digits, is an identifier, an order or a case
+-/// number, read digit by digit. The other languages group a quantity that long ("1 234 567",
+-/// "1.234.567"), so an ungrouped one is a code; the languages the serving stack reads keep its
+-/// reading as a quantity. Japanese and Korean decide by the counter after the digits, in
+-/// [`super::rewrite_word`].
++/// number, read digit by digit. A quantity that long is grouped ("1,234,567", "1 234 567"), so
++/// an ungrouped one is a code; in English a round one, "1000000", is still a quantity. The other
++/// languages the serving stack reads keep its reading as a quantity. Japanese and Korean decide
++/// by the counter after the digits, in [`super::rewrite_word`].
+ pub(super) fn is_identifier(body: &str, lang: Lang) -> bool {
+-    !serving(lang) && !matches!(lang, Lang::Ja | Lang::Ko) && body.len() >= 7 && all_digits(body)
++    let code = match lang {
++        Lang::En => !body.ends_with("000"),
++        _ => !serving(lang) && !matches!(lang, Lang::Ja | Lang::Ko),
++    };
++    code && body.len() >= 7 && all_digits(body)
+ }
+ 
+ fn range(body: &str, lang: Lang) -> Option<String> {
+@@ -150,8 +154,8 @@ fn range(body: &str, lang: Lang) -> Option<String> {
+ }
+ 
+ /// English readings that need the word before: opening hours, "open 9-5" read "open 9 to 5"
+-/// though the range runs down, and a unit after a number, "180 hp" read "180 horsepower" and
+-/// "2 m" "2 meters".
++/// though the range runs down, and a unit after a number, "180 hp" read "180 horsepower", "2 m"
++/// "2 meters" and "5,000 mAh" "5 thousand milliamp hours".
+ pub(super) fn after(prev: Option<&str>, word: &str) -> Option<String> {
+     let prev = prev?;
+     let (body, end) = split_suffix(word);
+@@ -161,13 +165,21 @@ pub(super) fn after(prev: Option<&str>, word: &str) -> Option<String> {
+     if open && let Some((from, to)) = body.split_once('-').filter(|(f, t)| hour(f) && hour(t)) {
+         return Some(format!("{from} to {to}{end}"));
+     }
+-    if !prev.ends_with(|c: char| c.is_ascii_digit()) {
++    let scale = ["thousand", "million", "billion"].iter().any(|s| prev.ends_with(&format!(" {s}")));
++    if !prev.ends_with(|c: char| c.is_ascii_digit()) && !scale {
+         return None;
+     }
++    let one = prev == "1";
+     let unit = match body {
+         "hp" => "horsepower",
+-        "m" if prev == "1" => "meter",
++        "m" if one => "meter",
+         "m" => "meters",
++        "mAh" => "milliamp hours",
++        "kWh" => "kilowatt hours",
++        "ml" | "mL" if one => "milliliter",
++        "ml" | "mL" => "milliliters",
++        "L" if one => "liter",
++        "L" => "liters",
+         _ => return None,
+     };
+     Some(format!("{unit}{end}"))
+@@ -906,7 +918,7 @@ mod tests {
+             (Lang::Ar, "48213907", Some("أربعة ثمانية اثنان واحد ثلاثة تسعة صفر سبعة")),
+             (Lang::Hi, "1234567", Some("एक दो तीन चार पाँच छह सात")),
+             (Lang::It, "123456", Some("123 mila 456")),
+-            (Lang::En, "48213907", Some("48 million 213 thousand 907")),
++            (Lang::En, "48213907", Some("four eight two one three nine zero seven")),
+             // A year and two digits is a range a few years on only.
+             (Lang::No, "802.11n-standarden", Some("åtte null to punkt 11 n-standarden")),
+             (Lang::No, "802.11ac", Some("åtte null to punkt 11 ac")),
+@@ -965,6 +977,12 @@ mod tests {
+             ("1", "m.", Some("meter.")),
+             ("1 point 5", "m", Some("meters")),
+             ("Room", "m", None),
++            ("5 thousand", "mAh.", Some("milliamp hours.")),
++            ("9 point 5", "kWh", Some("kilowatt hours")),
++            ("250", "ml", Some("milliliters")),
++            ("1", "L.", Some("liter.")),
++            ("1 point 5", "L", Some("liters")),
++            ("Size", "L", None),
+         ];
+         for (prev, word, expected) in cases {
+             assert_eq!(after(Some(prev), word).as_deref(), expected, "{prev:?} {word:?}");
+@@ -985,7 +1003,7 @@ mod tests {
+             ("1000000", Some("1 million")),
+             ("2500000", Some("2 million 500 thousand")),
+             ("2,500,000,", Some("2 million 500 thousand,")),
+-            ("1002003004", Some("1 billion 2 million 3 thousand 4")),
++            ("1,002,003,004", Some("1 billion 2 million 3 thousand 4")),
+             ("-4500", Some("minus 4 thousand 500")),
+             ("-12.", Some("minus 12.")),
+             // Not quantities: a code, a time, a range, a unit, a value past a trillion.
+@@ -1017,7 +1035,10 @@ mod tests {
+             ("2024-25", Some("2024 to 25")),
+             ("1999-1998", None),
+             ("3.5%", None),
+-            ("1234567890123", None),
++            (
++                "1234567890123",
++                Some("one two three four five six seven eight nine zero one two three"),
++            ),
+             ("hello", None),
+             ("", None),
+             ("12,345", Some("12 thousand 345")),
+diff --git a/ptts/src/preprocess/rewrite.rs b/ptts/src/preprocess/rewrite.rs
+index 49888d8..cce3088 100644
+--- a/ptts/src/preprocess/rewrite.rs
++++ b/ptts/src/preprocess/rewrite.rs
+@@ -21,6 +21,9 @@ mod tlds;
+ mod urls;
+ 
+ pub(super) use currency::is_symbol as is_currency_symbol;
++pub(super) fn is_english_identifier(body: &str) -> bool {
++    numbers::is_identifier(body, Lang::En)
++}
+ 
+ /// A rule: it rewrites a whole word in a language, or declines it.
+ type Rewrite = fn(&str, Lang) -> Option<String>;
+@@ -462,7 +465,21 @@ pub(super) fn rewrite_text(
+             .or_else(|| {
+                 rules
+                     .has("local-dates")
+-                    .then(|| local_dates::span(prev, &words[i..], lang))
++                    .then(|| {
++                        if lang == Lang::En && words[i].contains(':') {
++                            let nearby = words[i.saturating_sub(2)..i].iter().map(|w| split_suffix(w).0);
++                            if nearby.clone().any(|w| ["score","ratio","chapter","verse","reference"]
++                                .iter().any(|key| w.eq_ignore_ascii_case(key))) {
++                                return None;
++                            }
++                            if words[i].matches(':').count() > 1 && i != 0
++                                && !nearby.clone().any(|w| ["at","time","clock","timestamp"]
++                                    .iter().any(|key| w.eq_ignore_ascii_case(key))) {
++                                return None;
++                            }
++                        }
++                        local_dates::span(prev, &words[i..], lang)
++                    })
+                     .flatten()
+             })
+             .or_else(|| {
+diff --git a/ptts/src/preprocess.rs b/ptts/src/preprocess.rs
+index 133c4e4..1dcc9f0 100644
+--- a/ptts/src/preprocess.rs
++++ b/ptts/src/preprocess.rs
+@@ -1188,6 +1188,16 @@ fn plain_number(mut chars: std::iter::Peekable<std::str::Chars<'_>>) -> bool {
+     digits > 0 && chars.peek().is_none_or(|c| !c.is_alphanumeric() && !matches!(c, '-' | '/'))
+ }
+ 
++/// Whether `chars` start with a code to read after "number": letters, digits and dashes with a
++/// digit, and a letter or a part after a dash with a leading zero.
++fn hash_code(chars: std::iter::Peekable<std::str::Chars<'_>>) -> bool {
++    let code: String = chars.take_while(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
++    let code = code.trim_end_matches('-');
++    code.starts_with(|c: char| c.is_ascii_alphanumeric())
++        && code.contains(|c: char| c.is_ascii_digit())
++        && (code.contains(|c: char| c.is_ascii_alphabetic()) || code.contains("-0"))
++}
++
+ fn spaced_amount_follows(chars: &std::iter::Peekable<std::str::Chars<'_>>) -> bool {
+     let mut ahead = chars.clone();
+     ahead.next().is_some_and(char::is_whitespace)
+@@ -1449,8 +1459,12 @@ pub fn normalize_text(input: &str, lang: Lang, rules: Rules) -> String {
+             '#' if lang.spells_number_sign() && chars.peek().is_some_and(char::is_ascii_digit) => {
+                 res.push_spoken(lang.number_sign())
+             }
+-            // English "#15" is "number 15"; a code after it, "#A12", "#2026-77", stays as written.
+-            '#' if lang == Lang::En && plain_number(chars.clone()) => {
++            // English "#15" is "number 15", and so is a code with a letter or a part with a
++            // leading zero, "#A12", "#2026-0417". "#2026-77" stays: after "number" it reads as
++            // a range.
++            '#' if lang == Lang::En
++                && (plain_number(chars.clone()) || hash_code(chars.clone())) =>
++            {
+                 res.push_spoken(lang.number_sign())
+             }
+             // English "< 100" and "> 50" on their own before a number: the model otherwise
+@@ -1498,6 +1512,12 @@ pub fn normalize_text(input: &str, lang: Lang, rules: Rules) -> String {
+             {
+                 res.push('-')
+             }
++            // Two hyphens or more stand for a dash, as typed where there is none: "-- 차례".
++            '-' if chars.peek() == Some(&'-') && prev.is_none_or(char::is_whitespace)
++                && chars.clone().skip_while(|&c| c == '-').next().is_some_and(char::is_whitespace) => {
++                while chars.next_if_eq(&'-').is_some() {}
++                res.push_whitespace();
++            }
+             // The two dashes below are not - (ascii 45) but similar unicode chars.
+             '–' | '*' | '—' | '[' | ']' | '{' | '}' => res.push_whitespace(),
+             '•' | '‣' | '◦' | '·' | '→' | '←' | '↑' | '↓' | '➡' | '➜' => {
+@@ -2051,6 +2071,18 @@ mod tests {
+         assert_eq!(Normalize::OFF.language_warning(&langs(&["en"])), None);
+     }
+ 
++    /// Two hyphens are a dash in every language, not text to read: a Korean heading "-- 차례".
++    #[test]
++    fn double_hyphens_are_a_dash() {
++        for lang in [Lang::Ko, Lang::En, Lang::Pt] {
++            assert_eq!(normalize_text("-- 차례", lang, Rules::DEFAULT), "차례", "{lang:?}");
++        }
++        assert_eq!(
++            normalize_text("Contents -- Part 2", Lang::En, Rules::DEFAULT),
++            normalize_text("Contents — Part 2", Lang::En, Rules::DEFAULT)
++        );
++    }
++
+     #[test]
+     fn normalize_text_cases() {
+         let cases: &[(&str, &str)] = &[
+@@ -2060,6 +2092,7 @@ mod tests {
+             ("«hello» ‹world›", "\"hello\" \"world"),
+             ("a‐b‑c‒d―e", "a-b-c-d-e"),
+             ("a–b—c", "a b c"),
++            ("a--b ---c - d e-f", "a--b ---c - d e-f"),
+             ("foo (bar) [baz] {qux} *quux*", "foo, bar, baz qux quux"),
+             ("• ‣ ◦ · a→b←c↑d↓e ➡ ➜", "a b c d e"),
+             ("wait… a…b", "wait. a.b"),
+@@ -2191,6 +2224,9 @@ mod tests {
+         assert_eq!(none("R&D, #1", Lang::Sv), "R&D, nummer 1");
+         assert_eq!(none("Tom & Jerry", Lang::Sv), "Tom och Jerry");
+         assert_eq!(none("Tom & Jerry #1", Lang::En), "Tom & Jerry number 1");
++        assert_eq!(none("Gate #B7, Item #A12.", Lang::En), "Gate number B7, Item number A12.");
++        assert_eq!(none("Invoice #2026-0417", Lang::En), "Invoice number 2026-0417");
++        assert_eq!(none("Case #2026-77", Lang::En), "Case #2026-77");
+         // A decimal stays one run in Japanese.
+         assert_eq!(none("重さは2.5キロです。", Lang::Ja), "重 さ は 2.5 キ ロ で す 。");
+         assert_eq!(none("1,500円", Lang::Ja), "1,500 円 。");
+@@ -2368,7 +2404,7 @@ mod tests {
+             ("x @, y", "x at, y"),
+             ("C++.", "C plus plus."),
+             ("1500+20", "1 thousand 500 plus 20"),
+-            ("+33612345678", "plus 33 billion 612 million 345 thousand 678"),
++            ("+33612345678", "plus three three six one two three four five six seven eight"),
+         ];
+         for (input, expected) in cases {
+             assert_eq!(normalize_text(input, Lang::En, Rules::DEFAULT), expected, "{input:?}");
+@@ -2393,7 +2429,7 @@ mod tests {
+             (Lang::De, "Es kostet $2500 heute.", "Es kostet 2 Tausend 500 Dollar heute."),
+             (
+                 Lang::En,
+-                "Call 555-123-4567 before 2024-05-12, it costs 12345678.",
++                "Call 555-123-4567 before 2024-05-12, it costs 12,345,678.",
+                 "Call 555 123 4 5 6 7 before the 12th of May 2024, it costs 12 million 345 thousand 678.",
+             ),
+             (Lang::En, "Visit www.kyutai.fr today.", "Visit W-W-W dot kyutai dot F-R today."),

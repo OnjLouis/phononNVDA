@@ -1,0 +1,272 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index e6a6f71..fdc8dbc 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -5666,8 +5666,6 @@ checksum = "3ae8337f8a065cfc972643663ea4279e04e7256de865aa66fe25cec5fb912d3f"
+ [[package]]
+ name = "xn"
+ version = "0.2.15"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "01354edeeb5f30afc9afd1c0b2a5593b59368c33565aca4577500195da86ec67"
+ dependencies = [
+  "ash",
+  "bindgen_cuda",
+diff --git a/Cargo.toml b/Cargo.toml
+index ed91d61..cb926e3 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -9,6 +9,7 @@ members = [
+   "ptts-wasm",
+   "ptts-ws-server",
+ ]
++exclude = ["xn"]
+ resolver = "3"
+ 
+ [workspace.package]
+@@ -55,6 +56,9 @@ wasm-bindgen = "0.2"
+ wasm-bindgen-futures = "0.4"
+ xn = "0.2.15"
+ 
++[patch.crates-io]
++xn = { path = "xn" }
++
+ # `release` stays lean: it is what the wheels, the xcframework and `cargo install --path` ship.
+ # For a profiler, build with `--profile profiling`, which is release plus debug info.
+ [profile.profiling]
+diff --git a/ptts-ffi/Cargo.toml b/ptts-ffi/Cargo.toml
+index 4821b4c..ff17c65 100644
+--- a/ptts-ffi/Cargo.toml
++++ b/ptts-ffi/Cargo.toml
+@@ -18,6 +18,7 @@ ptts = { workspace = true, features = ["hf"] }
+ # `audio`: speech to text takes audio at another rate than the model's.
+ graphon = { path = "../graphon", features = ["audio"] }
+ serde_json = { workspace = true }
++xn = { workspace = true, optional = true }
+ 
+ [target.'cfg(target_vendor = "apple")'.dependencies]
+ ptts-coreml = { path = "../ptts-coreml" }
+@@ -29,6 +30,8 @@ default = []
+ # `ios/build-xcframework.sh` turns both on; Phonon's Core ML engine does not use them.
+ accelerate = ["graphon/accelerate"]
+ kai = ["graphon/kai"]
++# Phonon on a Vulkan GPU, chosen by adapter, through `ptts_new_vulkan`.
++vulkan-adapters = ["dep:xn", "ptts/vulkan"]
+ 
+ [dev-dependencies]
+ # The speech-to-text tests run on a fake model, whose trait returns `xn::Result`.
+diff --git a/ptts-ffi/include/ptts.h b/ptts-ffi/include/ptts.h
+index 089cf0a..835a923 100644
+--- a/ptts-ffi/include/ptts.h
++++ b/ptts-ffi/include/ptts.h
+@@ -35,6 +35,12 @@ typedef bool (*PttsFrameFn)(const float *pcm, size_t n, void *user);
+ /// to load; a checkpoint folder without voices loads, lists none, and speaks in no particular
+ /// voice.
+ PttsHandle *ptts_new(const char *dir, uint32_t unit, const char *lang);
++/// Optional desktop Vulkan adapter API (when built with vulkan-adapters).
++/// The ID is 16 bytes. Pointers passed to the visitor are borrowed only for the call.
++typedef void (*PttsVulkanAdapterFn)(const uint8_t *id, const char *name, void *user);
++bool ptts_vulkan_adapters(PttsVulkanAdapterFn visit, void *user);
++PttsHandle *ptts_new_vulkan(const char *dir, const char *lang, const uint8_t *id);
++const char *ptts_vulkan_name(const PttsHandle *h);
+ bool ptts_speak(PttsHandle *h, const char *text, PttsFrameFn cb, void *user, PttsResult *out);
+ /// NUL-separated voice names, ending in a second NUL. Borrowed.
+ const char *ptts_voices(const PttsHandle *h);
+diff --git a/ptts-ffi/src/cpu.rs b/ptts-ffi/src/cpu.rs
+index 7118f14..b47002a 100644
+--- a/ptts-ffi/src/cpu.rs
++++ b/ptts-ffi/src/cpu.rs
+@@ -28,6 +28,16 @@ pub struct Engine {
+     normalize: Normalize,
+     /// Samples per frame, to count frames in what the stream hands back.
+     frame_size: usize,
++    #[cfg(feature = "vulkan-adapters")]
++    pub(crate) gpu_name: Option<std::ffi::CString>,
++}
++
++/// Where the model runs.
++enum Target {
++    Cpu,
++    /// The adapter with this UUID, or the one `xn` ranks first.
++    #[cfg(feature = "vulkan-adapters")]
++    Vulkan(Option<[u8; 16]>),
+ }
+ 
+ impl Engine {
+@@ -35,6 +45,19 @@ impl Engine {
+         if unit != PTTS_UNIT_CPU {
+             return Err(format!("compute unit {unit} is Apple only; use PTTS_UNIT_CPU"));
+         }
++        Self::open_on(dir, lang, Target::Cpu)
++    }
++
++    #[cfg(feature = "vulkan-adapters")]
++    pub(crate) fn open_vulkan(
++        dir: &Path,
++        lang: &str,
++        adapter: Option<[u8; 16]>,
++    ) -> Result<Self, String> {
++        Self::open_on(dir, lang, Target::Vulkan(adapter))
++    }
++
++    fn open_on(dir: &Path, lang: &str, target: Target) -> Result<Self, String> {
+         let normalize = lang.parse::<Normalize>().map_err(|e| e.to_string())?;
+         let config = dir.join("config.json");
+         let cfg = read_config(&config).map_err(|e| e.to_string())?;
+@@ -51,6 +74,18 @@ impl Engine {
+             .tokenizer_file(dir.join("tokenizer.json"))
+             .device(DeviceKind::Cpu)
+             .quant(quant);
++        #[cfg(feature = "vulkan-adapters")]
++        let mut gpu_name = None;
++        match target {
++            Target::Cpu => {}
++            #[cfg(feature = "vulkan-adapters")]
++            Target::Vulkan(adapter) => {
++                let gpu = xn::vulkan_backend::Device::new_selected(0, adapter)
++                    .map_err(|e| e.to_string())?;
++                gpu_name = Some(crate::c_string(gpu.name()));
++                builder = builder.vulkan_device(gpu);
++            }
++        }
+         for (name, path) in ptts::loader::checkpoint_voices(dir) {
+             builder = builder.add_voice(name, path);
+         }
+@@ -65,6 +100,8 @@ impl Engine {
+             normalize,
+             synth,
+             frame_size,
++            #[cfg(feature = "vulkan-adapters")]
++            gpu_name,
+         })
+     }
+ 
+diff --git a/ptts-ffi/src/lib.rs b/ptts-ffi/src/lib.rs
+index 1ed1124..17018c6 100644
+--- a/ptts-ffi/src/lib.rs
++++ b/ptts-ffi/src/lib.rs
+@@ -92,10 +92,13 @@ fn nul_separated(names: &[String]) -> Vec<u8> {
+ }
+ 
+ fn open(dir: &Path, unit: u32, lang: &str) -> Result<PttsHandle, String> {
+-    let engine = Engine::open(dir, unit, lang)?;
++    Ok(handle(Engine::open(dir, unit, lang)?))
++}
++
++fn handle(engine: Engine) -> PttsHandle {
+     let voice_blob = nul_separated(engine.voices());
+     let language_blob = nul_separated(engine.languages());
+-    Ok(PttsHandle { engine, voice_blob, language_blob, last_error: None })
++    PttsHandle { engine, voice_blob, language_blob, last_error: None }
+ }
+ 
+ /// Load the model in `dir` for `unit` (`PTTS_UNIT_ANE` or `PTTS_UNIT_CPU`), normalizing text as
+@@ -125,6 +128,62 @@ pub unsafe extern "C" fn ptts_new(
+     }
+ }
+ 
++/// Visit every usable Vulkan GPU, best first. False on failure; then `ptts_last_error(NULL)` says why.
++#[cfg(all(not(target_vendor = "apple"), feature = "vulkan-adapters"))]
++#[unsafe(no_mangle)]
++pub extern "C" fn ptts_vulkan_adapters(
++    visit: extern "C" fn(*const u8, *const c_char, *mut c_void),
++    user: *mut c_void,
++) -> bool {
++    match guarded(|| xn::vulkan_backend::Device::adapters().map_err(|e| e.to_string())) {
++        Ok(adapters) => {
++            for (id, name) in adapters {
++                visit(id.as_ptr(), c_string(&name).as_ptr(), user);
++            }
++            true
++        }
++        Err(e) => {
++            LAST_ERROR.with(|l| *l.borrow_mut() = Some(c_string(&e)));
++            false
++        }
++    }
++}
++
++/// As `ptts_new`, on the best Vulkan GPU or the one a 16-byte device UUID names.
++///
++/// # Safety
++/// `dir` and `lang` must be NUL-terminated UTF-8; `id` is null or readable for 16 bytes.
++#[cfg(all(not(target_vendor = "apple"), feature = "vulkan-adapters"))]
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn ptts_new_vulkan(
++    dir: *const c_char,
++    lang: *const c_char,
++    id: *const [u8; 16],
++) -> *mut PttsHandle {
++    let dir = unsafe { CStr::from_ptr(dir) }.to_string_lossy().to_string();
++    let lang = unsafe { CStr::from_ptr(lang) }.to_string_lossy().to_string();
++    let id = unsafe { id.as_ref() }.copied();
++    match guarded(|| Engine::open_vulkan(Path::new(&dir), &lang, id)) {
++        Ok(engine) => Box::into_raw(Box::new(handle(engine))),
++        Err(e) => {
++            LAST_ERROR.with(|l| *l.borrow_mut() = Some(c_string(&e)));
++            std::ptr::null_mut()
++        }
++    }
++}
++
++/// The Vulkan adapter `h` runs on, borrowed for the lifetime of `h`, or null on the CPU.
++///
++/// # Safety
++/// `h` must be null or come from `ptts_new` or `ptts_new_vulkan`.
++#[cfg(all(not(target_vendor = "apple"), feature = "vulkan-adapters"))]
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn ptts_vulkan_name(h: *const PttsHandle) -> *const c_char {
++    unsafe { h.as_ref() }
++        .and_then(|h| h.engine.gpu_name.as_ref())
++        .map_or(std::ptr::null(), |name| name.as_ptr())
++}
++
+ /// Speak `text`, calling `cb(pcm, n, user)` with each frame's audio as soon as it is decoded.
+ /// `out` then describes the whole utterance. Returns false on failure; see `ptts_last_error`.
+ ///
+diff --git a/ptts/src/synth.rs b/ptts/src/synth.rs
+index 0d86786..720ed1a 100644
+--- a/ptts/src/synth.rs
++++ b/ptts/src/synth.rs
+@@ -1539,6 +1539,8 @@ pub struct SynthBuilder {
+     weights: PathBuf,
+     tokenizer_file: Option<PathBuf>,
+     device: DeviceKind,
++    #[cfg(feature = "vulkan")]
++    vulkan_device: Option<xn::vulkan_backend::Device>,
+     quant: Quant,
+     quantize_mimi: bool,
+     concurrent_generations: usize,
+@@ -1594,6 +1596,8 @@ impl SynthBuilder {
+             normalize: normalize.into(),
+             tokenizer_file: None,
+             device: DeviceKind::Auto,
++            #[cfg(feature = "vulkan")]
++            vulkan_device: None,
+             quant: Quant::F32,
+             quantize_mimi: false,
+             concurrent_generations: 1,
+@@ -1622,6 +1626,14 @@ impl SynthBuilder {
+         self
+     }
+ 
++    /// Use a specific Vulkan device instead of automatically choosing one.
++    #[cfg(feature = "vulkan")]
++    pub fn vulkan_device(mut self, device: xn::vulkan_backend::Device) -> Self {
++        self.device = DeviceKind::Vulkan;
++        self.vulkan_device = Some(device);
++        self
++    }
++
+     /// Weight format for the flow-LM transformer linears. CPU only.
+     pub fn quant(mut self, quant: Quant) -> Self {
+         self.quant = quant;
+@@ -1786,7 +1798,8 @@ impl SynthBuilder {
+     fn build_vulkan(self) -> Result<Synth> {
+         // `quant()` reports `self.quant`, which `check_device` keeps at F32 here.
+         debug_assert_eq!(self.quant, Quant::F32);
+-        let dev = match xn::vulkan_backend::Device::new(0) {
++        let selected = self.vulkan_device.clone().map(Ok);
++        let dev = match selected.unwrap_or_else(|| xn::vulkan_backend::Device::new(0)) {
+             Ok(dev) => dev,
+             Err(err) => return self.fall_back_to_cpu("vulkan", err),
+         };

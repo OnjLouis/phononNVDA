@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Request new voices, languages, or speaking styles from Gradium
+    url: https://gradium.ai/feedback?product=on-device-tts&type=improvement
+    about: Gradium makes the speech models. Use GitHub issues here for problems with this app.

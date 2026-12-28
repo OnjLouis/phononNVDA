@@ -1,5 +1,17 @@
 # Native Runtime
 
+After the existing patches below and before compiling, apply the following
+from the xn-ptts source root. Use the Windows or Linux sentence patch, not both.
+
+1. Windows: `ptts-sentences-505-v050.patch`. Linux: `ptts-sentences-505.patch`.
+2. `ptts-standards-519-521.patch`.
+3. `ptts-multilingual-notation.patch`.
+
+The first two backport Gradium's xn-ptts changes #505, #519 and #521
+(MIT OR Apache-2.0). The third includes German recording labels, clocks,
+ratios and localized measures. Run the ptts library tests including sterling,
+German, sentence splitting and localized notation before packaging.
+
 ## Windows NVDA
 
 When assembling the exact 2.0.0 Windows release from this shared tree,
@@ -71,6 +83,40 @@ data, playback or the C API. Run the preprocessor tests before packaging.
 Apply `ptts-british-english.patch` afterward for the `en-gb` normalization
 profile. Ship it with the matching driver; the old engine does not accept
 the regional profile.
+Then apply `ptts-english-cardinals.patch` to normalize ordinary English whole
+numbers inside phrases, including British four-digit numbers with a short
+remainder. Structured numbers keep their existing rules.
+
+Then apply `ptts-upstream-english-482.patch` followed by
+`ptts-upstream-english-482-order.patch`. The first backports
+[Gradium PR 482](https://github.com/gradium-ai/xn-ptts/pull/482)
+(MIT OR Apache-2.0). The second keeps the local cardinal rule from
+consuming inputs that these upstream English rules need as digits.
+On Windows NVDA, also apply `ptts-nvda-host-notation.patch`. It exposes the
+same text formatter without opening a model. The NVDA speech filter uses it
+on short English fragments that NVDA would otherwise expand into symbol
+names before the synth sees them. The driver still loads older DLLs without
+that optional export; expanded units and dates require it.
+
+Apply `ptts-upstream-english-487-489.patch`, then `ptts-desktop-notation.patch`.
+These include [Gradium PR 487](https://github.com/gradium-ai/xn-ptts/pull/487)
+and [PR 489](https://github.com/gradium-ai/xn-ptts/pull/489) (MIT OR Apache-2.0),
+with guards for command options, identifiers and non-clock contexts. Test
+contextual fractions, scores, durations and energy units with the existing
+sterling, British numbers and language regressions. The NVDA and LINDA
+speech filter preserves context before their symbol processing.
+
+Apply `ptts-upstream-ar-fr-0.10.2.patch` after `ptts-desktop-notation.patch`.
+It ports Gradium's [Arabic names](https://github.com/gradium-ai/xn-ptts/pull/500)
+and [French readings](https://github.com/gradium-ai/xn-ptts/pull/508)
+[updates](https://github.com/gradium-ai/xn-ptts/pull/512) from xn-ptts
+0.10.2 (MIT OR Apache-2.0). Keep the existing runtime and model files.
+The Arabic rule names an isolated letter but leaves marked input intact
+for the screen reader's spelling prompts. Run the Arabic and French
+preprocessing tests as well as the existing English and language checks.
+Apply `ptts-french-host-notation.patch` after the platform's existing
+`ptts-nvda-host-notation.patch` to retain French context before symbol
+processing. Older libraries pass French text through without the export.
 
 Build `ptts-ffi` in release mode with a Rust Windows toolchain. This candidate
 uses Rust 1.98.0's `x86_64-pc-windows-gnullvm` toolchain and LLVM-MinGW, with
@@ -82,17 +128,36 @@ Enable `vulkan-adapters` when building `ptts-ffi` to include the adapter API.
 
 ## Linux LINDA
 
-The Linux edition uses the unpatched [xn-ptts 0.8.5](https://github.com/gradium-ai/xn-ptts/tree/8ca8cb0bb553eea63c2fa5c14646beffa6b67086)
-CPU runtime. Build `ptts-ffi` with `cargo build --locked --release -p ptts-ffi`
-and `-C target-cpu=x86-64` on x86-64 Linux. The release was built on Debian 13
-and needs glibc 2.39 or newer. Package `libptts_ffi.so` and the Linux build of
-Sonic as `libsonic.so` instead of the Windows DLLs. Use the LINDA manual and
-`platforms = linux` in the manifest. For this target, use the notices in
-`native/Native-Dependencies-Linux.txt` as the package's
+The Linux edition uses the [xn-ptts 0.8.5](https://github.com/gradium-ai/xn-ptts/tree/8ca8cb0bb553eea63c2fa5c14646beffa6b67086)
+runtime, on the CPU or through its Vulkan backend. `linux/build.sh` fetches the
+pinned sources, applies the patches in order and builds `libptts_ffi.so` and
+`phonon-gpu-host` for baseline x86-64 and glibc 2.39. Its first lines give the
+command. `PHONON_TEST=1` also runs the native tests; before packaging, check that
+`english_sterling_preserves_the_exact_amount` passes.
+
+The English patches are the shared ones, except `linux/ptts-english-sterling-v085.patch`,
+which targets the newer currency code. `xn-vulkan.patch` and the `xn` part of
+`ptts-vulkan-adapters.patch` apply unchanged, as that backend is the same in xn 0.2.11
+and 0.2.15. `linux/ptts-vulkan-adapters-v085.patch` adds the rest: the same adapter
+exports as the Windows DLL. The Windows memory, performance and voice-import patches
+are not used.
+
+CPU speech runs inside LINDA. GPU speech runs in `phonon-gpu-host`, which
+`_linux_gpu.py` starts with the system's `/lib64/ld-linux-x86-64.so.2`. LINDA's Nix
+package has its own C library and search path, where the system's graphics drivers
+cannot load. Without that loader, the worker or a working driver, Phonon uses the CPU.
+
+Package both files with the Linux build of Sonic, as `libsonic.so`, instead of the
+Windows DLLs. Use `native/linux/manifest.ini` and the LINDA manual as
+`doc/en/readme.html`. For this
+target, use the notices in `native/Native-Dependencies-Linux.txt` as the package's
 `doc/en/Licenses/Native-Dependencies.txt`.
-The build requires `glslc` on
-PATH to compile xn's shaders. They are embedded in the DLL; end users need
-only a compatible installed Vulkan graphics driver, not a compiler or SDK.
+
+## Building and Packaging
+
+Both editions require `glslc` on PATH to compile xn's shaders. They are embedded in
+the library; end users need only a compatible installed Vulkan graphics driver, not
+a compiler or SDK.
 
 Put the resulting `ptts_ffi.dll` and its matching LLVM `libunwind.dll` in
 `addon/synthDrivers/phononLocal/bin`. Never replace DLLs while NVDA is running.

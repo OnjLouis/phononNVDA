@@ -1,0 +1,707 @@
+diff --git a/ptts/src/preprocess.rs b/ptts/src/preprocess.rs
+--- a/ptts/src/preprocess.rs
++++ b/ptts/src/preprocess.rs
+@@ -621,6 +621,15 @@ impl Lang {
+     /// number changes with the number (Polish).
+     pub(crate) fn area_unit(self, unit: &str, n: &str) -> Option<&'static str> {
+         let row: [&'static str; 7] = match self {
++            Lang::Fr => [
++                "mètres carrés",
++                "kilomètres carrés",
++                "centimètres carrés",
++                "millimètres carrés",
++                "miles carrés",
++                "mètres cubes",
++                "centimètres cubes",
++            ],
+             Lang::Sv => [
+                 "kvadratmeter",
+                 "kvadratkilometer",
+@@ -1367,6 +1376,16 @@ pub fn normalize_text(input: &str, lang: Lang, rules: Rules) -> String {
+                 let of = (empty > 0).then_some(full + empty + usize::from(half));
+                 res.push_spoken(&lang.stars(&n, of));
+             }
++            '½' | '¼' | '¾' if lang == Lang::Fr && rules.has("numbers") => {
++                let after_number = res.buffer.iter().rev().find(|c| !c.is_whitespace())
++                    .is_some_and(char::is_ascii_digit);
++                let (alone, after) = match c {
++                    '½' => ("un demi", "et demi"),
++                    '¼' => ("un quart", "et quart"),
++                    _ => ("trois quarts", "et trois quarts"),
++                };
++                res.push_spoken(if after_number { after } else { alone });
++            }
+             '°' | 'º' if res.ends_with_n() => {
+                 let word = lang.number_sign();
+                 res.buffer.pop_if(|c| *c == '.');
+@@ -2092,6 +2111,91 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn french_amounts_dates_codes_and_abbreviations() {
++        let fr = |s| normalize_text(s, Lang::Fr, Rules::DEFAULT);
++        assert_eq!(
++            fr("Le total s'élève à 3,5 M€."),
++            "Le total s'élève à 3 virgule 5 millions d'euros."
++        );
++        assert_eq!(
++            fr("Le rapport couvre la période du 01/07 au 30/09."),
++            "Le rapport couvre la période du premier juillet au 30 septembre."
++        );
++        assert_eq!(
++            fr("Prenez 1-2 comprimés toutes les 4-6 heures."),
++            "Prenez 1 à 2 comprimés toutes les 4 à 6 heures."
++        );
++        assert_eq!(
++            fr("Le numéro de facture est INV-2026-144."),
++            "Le numéro de facture est I N V, 2 0 2 6, 1 4 4."
++        );
++        assert_eq!(
++            fr("La version 10.0.19045 correspond à Windows 10."),
++            "La version 10 point 0 point 19045 correspond à Windows 10."
++        );
++        assert_eq!(fr("Le jardin fait 120 m²."), "Le jardin fait 120 mètres carrés.");
++        assert_eq!(
++            fr("Utilisez les ¾ de la bouteille."),
++            "Utilisez les trois quarts de la bouteille."
++        );
++        assert_eq!(fr("Ajoutez 1 ½ tasse de farine."), "Ajoutez 1 et demi tasse de farine.");
++        assert_eq!(fr("L'échelle est de 1:25 000."), "L'échelle est de un sur 25000.");
++        assert_eq!(fr("au XVe siècle, sous Louis XIV"), "au quinzième siècle, sous Louis 14");
++        assert_eq!(
++            fr("Le magasin se trouve bd Victor-Hugo."),
++            "Le magasin se trouve boulevard Victor-Hugo."
++        );
++        assert_eq!(fr("Mettez 2 c. à c. de sel."), "Mettez 2 cuillères à café de sel.");
++        assert_eq!(
++            fr("L'équipe a gagné 3-2 après prolongation."),
++            "L'équipe a gagné 3-2 après prolongation."
++        );
++    }
++
++    #[test]
++    fn french_decades_zero_led_minutes_and_versus() {
++        let fr = |s| normalize_text(s, Lang::Fr, Rules::DEFAULT);
++        assert_eq!(fr("Dans les années 60, il part."), "Dans les années soixante, il part.");
++        assert_eq!(fr("Les années 80 et 90"), "Les années quatre-vingt et 90");
++        assert_eq!(fr("les années 1960"), "les années 1960");
++        assert_eq!(fr("les années 65"), "les années 65");
++        assert_eq!(fr("peu après 11 h 00, des manifestants"), "peu après 11 h, des manifestants");
++        assert_eq!(fr("à 11 h 05."), "à 11 h 5.");
++        assert_eq!(fr("à 7 h 19"), "à 7 h 19");
++        assert_eq!(fr("lot 4 h 05"), "lot 4 h 5");
++        assert_eq!(fr("code 07 05"), "code zéro sept, zéro cinq");
++        assert_eq!(fr("Paris vs. Lyon"), "Paris contre Lyon");
++        // The desktop English cardinal rule runs before the common formatter.
++        assert_eq!(normalize_text("11 h 05", Lang::En, Rules::DEFAULT), "eleven h zero five");
++    }
++
++
++
++    #[test]
++    fn arabic_isolated_and_distinct_from_prose() {
++        let ar = |text| normalize_text(text, Lang::Ar, Rules::DEFAULT);
++        for (letter, name) in [("ب", "باء"), ("ج", "جيم"), ("ا", "ألف"), ("و", "واو"),
++                               ("ر", "راء"), ("أ", "ألف همزة"), ("ﻻ", "لام ألف")] {
++            assert_eq!(ar(letter), name);
++        }
++        // The screen reader clients expand the marks by name before this stage.
++        assert_eq!(ar("بَ"), "بَ");
++        assert_eq!(ar("بًّ"), "بًّ");
++        assert_eq!(ar("أ"), "أ");
++        assert_eq!(ar("ـبـ"), "باء");
++        assert_eq!(ar("ب؟"), "باء؟");
++        assert_eq!(ar("لا"), "لا");
++        assert_eq!(ar("ب و ج"), "ب و ج");
++        assert_eq!(ar("رَاء!"), "رَاء!");
++        assert_eq!(normalize_text("ب", Lang::Ar, Rules::NONE), "ب");
++        assert_eq!(normalize_text("Paris vs. Lyon", Lang::Fr, Rules::NONE), "Paris vs. Lyon");
++        assert_eq!(normalize_text("A vs. B", Lang::De, Rules::DEFAULT), "A vs. B");
++        assert_eq!(normalize_text("A VS B", Lang::Fr, Rules::DEFAULT), "A VS B");
++        assert_eq!(normalize_text("ب", Lang::Fr, Rules::DEFAULT), "ب");
++        assert_eq!(normalize_text("ب", Lang::Ar, "letters".parse().unwrap()), "باء");
++    }
++
+     #[test]
+     fn normalize_text_cases() {
+         let cases: &[(&str, &str)] = &[
+diff --git a/ptts/src/preprocess/rewrite/abbreviations.rs b/ptts/src/preprocess/rewrite/abbreviations.rs
+--- a/ptts/src/preprocess/rewrite/abbreviations.rs
++++ b/ptts/src/preprocess/rewrite/abbreviations.rs
+@@ -190,6 +190,11 @@ pub(super) fn abbreviations(word: &str, lang: Lang) -> Option<String> {
+     if matches!(lang, Lang::Sv | Lang::No) {
+         return nordic(word, lang);
+     }
++    if lang == Lang::Fr {
++        let (body, suffix) = split_suffix(word);
++        let end = suffix.strip_prefix('.').unwrap_or(suffix);
++        return (body == "vs").then(|| format!("contre{end}"));
++    }
+     if lang != Lang::En {
+         return None;
+     }
+@@ -260,7 +265,7 @@ const ROMAN_AFTER: &[&str] = &[
+ 
+ /// The value of a Roman numeral up to 89 written the usual way, "IV", "XIV"; a single letter only
+ /// for "I", "V" and "X".
+-fn roman(s: &str) -> Option<u32> {
++pub(super) fn roman(s: &str) -> Option<u32> {
+     let value = |c| match c {
+         'I' => Some(1),
+         'V' => Some(5),
+diff --git a/ptts/src/preprocess/rewrite/french.rs b/ptts/src/preprocess/rewrite/french.rs
+new file mode 100644
+index 0000000..f96aa34
+--- /dev/null
++++ b/ptts/src/preprocess/rewrite/french.rs
+@@ -0,0 +1,352 @@
++//! French readings of written forms the model otherwise misreads: amounts in M€, numeric dates,
++//! short ranges, codes, version numbers, Roman numerals and a few abbreviations.
++
++use super::{Rules, abbreviations::roman, all_digits, numbers, split_suffix};
++use crate::preprocess::Lang;
++
++/// The French reading of the span `words` starts with, and how many words it used; `before` are
++/// the words of the text before it, as written.
++pub(super) fn span(before: &[&str], words: &[&str], rules: Rules) -> Option<(String, usize)> {
++    let prev = before.last().copied();
++    let numbers = rules.has("numbers");
++    let abbreviations = rules.has("abbreviations");
++    None.or_else(|| numbers.then(|| money(words)).flatten())
++        .or_else(|| numbers.then(|| date(words[0])).flatten().map(|r| (r, 1)))
++        .or_else(|| numbers.then(|| range(before, words[0])).flatten().map(|r| (r, 1)))
++        .or_else(|| numbers.then(|| ordinal_range(words[0])).flatten().map(|r| (r, 1)))
++        .or_else(|| numbers.then(|| roman_ordinal(prev, words)).flatten().map(|r| (r, 1)))
++        .or_else(|| numbers.then(|| regnal(prev, words[0])).flatten().map(|r| (r, 1)))
++        .or_else(|| numbers.then(|| scale(before, words[0])).flatten().map(|r| (r, 1)))
++        .or_else(|| numbers.then(|| version(prev, words[0])).flatten().map(|r| (r, 1)))
++        .or_else(|| numbers.then(|| code(words[0])).flatten().map(|r| (r, 1)))
++        .or_else(|| abbreviations.then(|| abbreviation(prev, words)).flatten())
++}
++
++const MONTHS: [&str; 12] = [
++    "janvier",
++    "février",
++    "mars",
++    "avril",
++    "mai",
++    "juin",
++    "juillet",
++    "août",
++    "septembre",
++    "octobre",
++    "novembre",
++    "décembre",
++];
++
++/// The French ordinals from 1 to 21, enough for centuries and school years.
++fn ordinal(n: u32) -> Option<&'static str> {
++    const ORDINALS: [&str; 21] = [
++        "premier",
++        "deuxième",
++        "troisième",
++        "quatrième",
++        "cinquième",
++        "sixième",
++        "septième",
++        "huitième",
++        "neuvième",
++        "dixième",
++        "onzième",
++        "douzième",
++        "treizième",
++        "quatorzième",
++        "quinzième",
++        "seizième",
++        "dix-septième",
++        "dix-huitième",
++        "dix-neuvième",
++        "vingtième",
++        "vingt et unième",
++    ];
++    ORDINALS.get((n as usize).checked_sub(1)?).copied()
++}
++
++/// "3,5 M€" as "3,5 millions d'euros", "12 Md€" as "12 milliards d'euros", "85 k€" as "85 mille
++/// euros"; a million and a milliard stay singular below two. The model has not seen these
++/// symbols and reads "M€" as metres.
++fn money(words: &[&str]) -> Option<(String, usize)> {
++    let [amount, symbol, ..] = words else { return None };
++    let (symbol, end) = split_suffix(symbol);
++    let value: f64 = amount.replace(',', ".").parse().ok()?;
++    let plural = if value >= 2.0 { "s" } else { "" };
++    let unit = match symbol {
++        "M€" => format!("million{plural} d'euros"),
++        "Md€" | "Mds€" => format!("milliard{plural} d'euros"),
++        "k€" => "mille euros".into(),
++        _ => return None,
++    };
++    let amount = numbers::numbers(amount, Lang::Fr).unwrap_or_else(|| amount.to_string());
++    Some((format!("{amount} {unit}{end}"), 2))
++}
++
++/// A date written with a two-digit day and month, "01/07" or "03/02/2026", read with the name of
++/// the month, "premier juillet". A one-digit part may be a fraction, "1/2", and stays.
++fn date(word: &str) -> Option<String> {
++    let (body, end) = split_suffix(word);
++    let mut parts = body.split('/');
++    let (day, month, year) = (parts.next()?, parts.next()?, parts.next());
++    let year_ok = year.is_none_or(|y| (y.len() == 2 || y.len() == 4) && all_digits(y));
++    if parts.next().is_some() || day.len() != 2 || month.len() != 2 || !year_ok {
++        return None;
++    }
++    let (day, month): (u32, usize) = (day.parse().ok()?, month.parse().ok()?);
++    if !(1..=31).contains(&day) || !(1..=12).contains(&month) {
++        return None;
++    }
++    let day = if day == 1 { "premier".to_string() } else { day.to_string() };
++    let year = year.map(|y| format!(" {y}")).unwrap_or_default();
++    Some(format!("{day} {}{year}{end}", MONTHS[month - 1]))
++}
++
++/// The words that make a short range nearby a score, "gagné 3-2", which the model already reads
++/// as one.
++const SCORE_WORDS: &[&str] =
++    &["score", "gagné", "gagne", "remporté", "mené", "battu", "victoire", "vainqueur", "mi-temps"];
++
++/// A range from a single digit, "1-3", read "1 à 3"; "du 3-17" is "du 3 au 17" and "entre 2-4"
++/// "entre 2 et 4". The numbers rule reads the ranges of longer numbers; written as one word,
++/// these are read as a number, "treize".
++fn range(before: &[&str], word: &str) -> Option<String> {
++    let (body, end) = split_suffix(word);
++    let (from, to) = body.split_once(['-', '–'])?;
++    if from.len() != 1 || !all_digits(from) || to.is_empty() || to.len() > 2 || !all_digits(to) {
++        return None;
++    }
++    let near = &before[before.len().saturating_sub(6)..];
++    if near.iter().any(|w| SCORE_WORDS.contains(&split_suffix(&w.to_lowercase()).0)) {
++        return None;
++    }
++    let link = match before.last().map(|w| w.to_lowercase()).as_deref() {
++        Some("le") => return None,
++        Some("du") => "au",
++        Some("entre") => "et",
++        _ => "à",
++    };
++    Some(format!("{from} {link} {to}{end}"))
++}
++
++/// "5e-3e" as "cinquième à troisième".
++fn ordinal_range(word: &str) -> Option<String> {
++    let (body, end) = split_suffix(word);
++    let (from, to) = body.split_once(['-', '–'])?;
++    let read = |s: &str| ordinal(s.strip_suffix('e').filter(|n| all_digits(n))?.parse().ok()?);
++    Some(format!("{} à {}{end}", read(from)?, read(to)?))
++}
++
++/// The words a Roman ordinal is read before: "XVe siècle" is "quinzième siècle".
++const ORDINAL_BEFORE: &[&str] =
++    &["siècle", "siècles", "millénaire", "millénaires", "arrondissement", "dynastie", "République"];
++
++/// A Roman ordinal, "XVe siècle", "Ve République", and "Ier" or "Ire" after a name, "François
++/// Ier". The model reads the numeral of a century as another one, "XVe" as "XIXe".
++fn roman_ordinal(prev: Option<&str>, words: &[&str]) -> Option<String> {
++    let (body, end) = split_suffix(words[0]);
++    if let Some(first) = match body {
++        "Ier" => Some("premier"),
++        "Ire" => Some("première"),
++        _ => None,
++    } {
++        let after_name = prev.is_some_and(|p| p.starts_with(char::is_uppercase));
++        let before_ordinal_word =
++            words.get(1).is_some_and(|w| ORDINAL_BEFORE.contains(&split_suffix(w).0));
++        return (after_name || before_ordinal_word).then(|| format!("{first}{end}"));
++    }
++    let numeral = ["ème", "e"].iter().find_map(|s| body.strip_suffix(s))?;
++    let next = split_suffix(words.get(1)?).0;
++    ORDINAL_BEFORE.contains(&next).then_some(())?;
++    Some(format!("{}{end}", ordinal(roman(numeral)?)?))
++}
++
++/// The names a Roman numeral is a regnal number after, read as a cardinal in French: "Louis XIV"
++/// is "Louis quatorze". "I" is "premier", written "Ier" and read by [`roman_ordinal`].
++const RULERS: &[&str] = &[
++    "Louis",
++    "Henri",
++    "Charles",
++    "François",
++    "Philippe",
++    "Napoléon",
++    "Jean",
++    "Jean-Paul",
++    "Pie",
++    "Benoît",
++    "Léon",
++    "Grégoire",
++    "Clément",
++    "Innocent",
++    "Édouard",
++    "Guillaume",
++    "Frédéric",
++    "Richard",
++    "Elizabeth",
++    "Élisabeth",
++    "George",
++    "Georges",
++    "Jacques",
++    "Alexandre",
++    "Nicolas",
++    "Pierre",
++    "Victor-Emmanuel",
++    "Ferdinand",
++    "Alphonse",
++    "Juan",
++    "Carlos",
++];
++
++fn regnal(prev: Option<&str>, word: &str) -> Option<String> {
++    let (body, end) = split_suffix(word);
++    RULERS.contains(&prev?).then_some(())?;
++    let n = roman(body).filter(|&n| n >= 2)?;
++    Some(format!("{n}{end}"))
++}
++
++/// A map scale after "échelle", "1:25000", read "un sur 25000" rather than as a time.
++fn scale(before: &[&str], word: &str) -> Option<String> {
++    let near = &before[before.len().saturating_sub(3)..];
++    near.iter().any(|w| w.to_lowercase().ends_with("échelle")).then_some(())?;
++    let (body, end) = split_suffix(word);
++    let n = body.strip_prefix("1:").filter(|n| all_digits(n))?;
++    Some(format!("un sur {n}{end}"))
++}
++
++/// The words a version number follows.
++const SOFTWARE: &[&str] = &[
++    "version", "v.", "patch", "Node", "Java", "Python", "iOS", "Android", "Windows", "macOS",
++    "Linux", "Chrome", "Firefox", "Ubuntu",
++];
++
++/// A version number after a software word, "version 10.0.19045", read with its points: "10 point
++/// 0 point 19045". Read as a number, it loses its groups.
++fn version(prev: Option<&str>, word: &str) -> Option<String> {
++    SOFTWARE.contains(&prev?).then_some(())?;
++    let (body, end) = split_suffix(word);
++    let parts: Vec<&str> = body.split('.').collect();
++    (parts.len() >= 2 && parts.iter().all(|p| all_digits(p))).then_some(())?;
++    Some(format!("{}{end}", parts.join(" point ")))
++}
++
++/// A code made of a letter prefix and dashed groups, "INV-2026-144", "AB-4471-Z", spelled out:
++/// letters and digits one by one, a comma between groups, "I N V, 2 0 2 6, 1 4 4". Needs three
++/// digits in a group or two groups after the prefix, so "COVID-19" and "F-16" stay words.
++fn code(word: &str) -> Option<String> {
++    let (body, end) = split_suffix(word);
++    let mut groups = body.split(['-', '‑']);
++    let prefix = groups.next()?;
++    let rest: Vec<&str> = groups.collect();
++    let letters = |s: &str| s.chars().all(|c| c.is_ascii_uppercase());
++    let long_digits = rest.iter().any(|g| g.len() >= 3 && all_digits(g));
++    if !(1..=4).contains(&prefix.len())
++        || !letters(prefix)
++        || rest.is_empty()
++        || rest.iter().any(|g| g.is_empty() || !g.chars().all(|c| c.is_ascii_alphanumeric()))
++        || !rest.iter().any(|g| all_digits(g))
++        || !(long_digits || rest.len() >= 2)
++    {
++        return None;
++    }
++    let spell = |g: &str| g.chars().map(String::from).collect::<Vec<_>>().join(" ");
++    let groups: Vec<String> = std::iter::once(prefix).chain(rest).map(spell).collect();
++    Some(format!("{}{end}", groups.join(", ")))
++}
++
++/// Street, place and kitchen abbreviations: "bd Gambetta", "av. Foch", "8 imp. de l'Église",
++/// "Mt Everest", "fg. Saint-Denis", "2 c. à c.", "av. J.-C.".
++fn abbreviation(prev: Option<&str>, words: &[&str]) -> Option<(String, usize)> {
++    let next = words.get(1).copied();
++    let capital = next.is_some_and(|w| w.starts_with(char::is_uppercase));
++    let after_number = prev.is_some_and(|p| p.ends_with(|c: char| c.is_ascii_digit()));
++    match (words[0], next) {
++        ("av.", Some(jc)) if split_suffix(jc).0 == "J.-C" || jc.starts_with("J.-C.") => {
++            let end = jc.strip_prefix("J.-C.").unwrap_or("");
++            Some((format!("avant Jésus-Christ{end}"), 2))
++        }
++        ("bd" | "bd.", _) if capital => Some(("boulevard".into(), 1)),
++        ("av.", _) if capital => Some(("avenue".into(), 1)),
++        ("fg.", _) if capital => Some(("faubourg".into(), 1)),
++        ("Mt", _) if capital && !after_number => Some(("mont".into(), 1)),
++        ("imp.", Some(n)) if capital || ["de", "du", "des"].contains(&n) || n.starts_with("d'") => {
++            Some(("impasse".into(), 1))
++        }
++        ("c.", Some("à")) => {
++            let (kind, end) = split_suffix(words.get(2)?);
++            let what = match kind {
++                "c" => "café",
++                "s" => "soupe",
++                _ => return None,
++            };
++            let one = prev.is_none_or(|p| matches!(p, "1" | "une" | "Une"));
++            let spoon = if one { "cuillère" } else { "cuillères" };
++            Some((format!("{spoon} à {what}{}", end.strip_prefix('.').unwrap_or(end)), 3))
++        }
++        _ => None,
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn read(text: &str) -> Option<String> {
++        let words: Vec<&str> = text.split(' ').collect();
++        let i = words.len() - words.iter().rev().position(|w| w.starts_with('#'))? - 1;
++        let target: Vec<&str> =
++            std::iter::once(&words[i][1..]).chain(words[i + 1..].iter().copied()).collect();
++        span(&words[..i], &target, Rules::DEFAULT).map(|(r, _)| r)
++    }
++
++    #[test]
++    fn french_spans() {
++        let cases = [
++            ("vendue #3,5 M€.", Some("3 virgule 5 millions d'euros.")),
++            ("vaut #1,5 M€", Some("1 virgule 5 million d'euros")),
++            ("levé #12 Md€", Some("12 milliards d'euros")),
++            ("gagne #85 k€", Some("85 mille euros")),
++            ("la période du #01/07", Some("premier juillet")),
++            ("né le #03/02/2026.", Some("3 février 2026.")),
++            ("Expédié, #09/10.", Some("9 octobre.")),
++            ("prenez #1/2", None),
++            ("le #31/13", None),
++            ("Les vols #1-3", Some("1 à 3")),
++            ("se déroule du #3-17", Some("3 au 17")),
++            ("entre #2-4", Some("2 et 4")),
++            ("L'équipe a gagné #3-2", None),
++            ("le #5-5", None),
++            ("les #12-18", None),
++            ("classes de #5e-3e", Some("cinquième à troisième")),
++            ("au #XVe siècle", Some("quinzième")),
++            ("la #Ve République", Some("cinquième")),
++            ("Malcolm #X", None),
++            ("François #Ier,", Some("premier,")),
++            ("#Louis XIV", None),
++            ("Louis #XIV", Some("14")),
++            ("Jean-Paul #II.", Some("2.")),
++            ("Model #X", None),
++            ("L'échelle est de #1:25000.", Some("un sur 25000.")),
++            ("il est #1:30", None),
++            ("La version #10.0.19045", Some("10 point 0 point 19045")),
++            ("Node #20.11", Some("20 point 11")),
++            ("le #21.2.1998", None),
++            ("facture #INV-2026-144.", Some("I N V, 2 0 2 6, 1 4 4.")),
++            ("lot #L-2208-K7", Some("L, 2 2 0 8, K 7")),
++            ("le #COVID-19", None),
++            ("un #F-16", None),
++            ("le #Wi-Fi", None),
++            ("se trouve #bd Gambetta", Some("boulevard")),
++            ("une #bd géniale", None),
++            ("se trouve #av. Foch", Some("avenue")),
++            ("au 8 #imp. de", Some("impasse")),
++            ("le #Mt Everest", Some("mont")),
++            ("50 #Mt de", None),
++            ("Mettez 2 #c. à c. de", Some("cuillères à café")),
++            ("1 #c. à s.", Some("cuillère à soupe")),
++            ("5 000 ans #av. J.-C. !", Some("avant Jésus-Christ")),
++        ];
++        for (text, expected) in cases {
++            assert_eq!(read(text).as_deref(), expected, "{text:?}");
++        }
++    }
++}
+diff --git a/ptts/src/preprocess/rewrite/letters.rs b/ptts/src/preprocess/rewrite/letters.rs
+--- a/ptts/src/preprocess/rewrite/letters.rs
++++ b/ptts/src/preprocess/rewrite/letters.rs
+@@ -287,6 +287,70 @@ pub(super) fn spell(letters: &str, lang: Lang) -> String {
+     spoken.collect::<Vec<_>>().join(joint)
+ }
+ 
++/// The Arabic letters by their names, as said on their own: the 28 of the alphabet, then the
++/// forms of alif, waw and yaa that are written as letters of their own, and the lam-alef
++/// ligature. Only the ligature's single character is here: "لا" written as two letters is the
++/// word "no".
++const ARABIC: &[(char, &str)] = &[
++    ('ا', "ألف"),
++    ('ب', "باء"),
++    ('ت', "تاء"),
++    ('ث', "ثاء"),
++    ('ج', "جيم"),
++    ('ح', "حاء"),
++    ('خ', "خاء"),
++    ('د', "دال"),
++    ('ذ', "ذال"),
++    ('ر', "راء"),
++    ('ز', "زاي"),
++    ('س', "سين"),
++    ('ش', "شين"),
++    ('ص', "صاد"),
++    ('ض', "ضاد"),
++    ('ط', "طاء"),
++    ('ظ', "ظاء"),
++    ('ع', "عين"),
++    ('غ', "غين"),
++    ('ف', "فاء"),
++    ('ق', "قاف"),
++    ('ك', "كاف"),
++    ('ل', "لام"),
++    ('م', "ميم"),
++    ('ن', "نون"),
++    ('ه', "هاء"),
++    ('و', "واو"),
++    ('ي', "ياء"),
++    ('ء', "همزة"),
++    ('أ', "ألف همزة"),
++    ('إ', "ألف همزة تحتها"),
++    ('آ', "ألف ممدودة"),
++    ('ؤ', "واو همزة"),
++    ('ئ', "ياء همزة"),
++    ('ة', "تاء مربوطة"),
++    ('ى', "ألف مقصورة"),
++    ('ﻻ', "لام ألف"),
++    ('ﻼ', "لام ألف"),
++];
++
++/// The name of the Arabic letter `text` is, when the whole text is one letter: what a screen
++/// reader sends when it reads a word letter by letter. The tatweel and punctuation around
++/// it do not count, nor quotes and brackets; a closing point or question mark stays. A letter
++/// among other words is left alone, since "و" and "ب" are words and prefixes there.
++pub(super) fn arabic_alone(text: &str) -> Option<String> {
++    // Keep marked characters in the clients' spelling layer, which names the marks.
++    if text.chars().any(|c| matches!(c, '\u{64B}'..='\u{65F}' | '\u{670}')) {
++        return None;
++    }
++    let kept = |c: &char| *c != '\u{640}';
++    let chars: Vec<char> = text.chars().filter(kept).collect();
++    let mut letters = chars.iter().filter(|c| c.is_alphanumeric());
++    let (Some(&letter), None) = (letters.next(), letters.next()) else { return None };
++    let name = ARABIC.iter().find(|(c, _)| *c == letter)?.1;
++    let after = chars.iter().position(|&c| c == letter).map_or(0, |i| i + 1);
++    let end: String = chars[after..].iter().filter(|c| super::PUNCTUATION.contains(**c)).collect();
++    Some(format!("{name}{end}"))
++}
++
+ /// The file extensions that are read as letters although they could be read as words. Those
+ /// without a vowel ("pdf", "xlsx") are spelled anyway, and the others ("zip", "json", "log")
+ /// are read as words.
+diff --git a/ptts/src/preprocess/rewrite/numbers.rs b/ptts/src/preprocess/rewrite/numbers.rs
+--- a/ptts/src/preprocess/rewrite/numbers.rs
++++ b/ptts/src/preprocess/rewrite/numbers.rs
+@@ -153,6 +153,46 @@ fn range(body: &str, lang: Lang) -> Option<String> {
+     Some(format!("{from} {} {to}", range_word(lang)?))
+ }
+ 
++/// A French decade, "années 60": its tens in words, "années soixante", which the model otherwise
++/// reads as a year, "années mille neuf cent soixante". Only the twenties to the nineties, the
++/// decades written with two digits.
++pub(super) fn french_decade(prev: Option<&str>, word: &str) -> Option<String> {
++    if !prev.is_some_and(|p| p.to_lowercase() == "années") {
++        return None;
++    }
++    let (body, end) = split_suffix(word);
++    let tens = match body {
++        "20" => "vingt",
++        "30" => "trente",
++        "40" => "quarante",
++        "50" => "cinquante",
++        "60" => "soixante",
++        "70" => "soixante-dix",
++        "80" => "quatre-vingt",
++        "90" => "quatre-vingt-dix",
++        _ => return None,
++    };
++    Some(format!("{tens}{end}"))
++}
++
++/// The minutes of a French time written with a spaced "h", "11 h 05" or "11 h 00", when they
++/// start with a zero: the number without it, or `None` for the full hour ("11 h 00" is "11 h"),
++/// with the punctuation after them. A digit run with a leading zero is otherwise a code, read
++/// digit by digit: "11 h zéro cinq".
++pub(super) fn french_minutes<'a>(
++    hour: Option<&str>,
++    h: Option<&str>,
++    word: &'a str,
++) -> Option<(Option<&'a str>, &'a str)> {
++    let hour = hour.filter(|_| h == Some("h"))?;
++    if hour.is_empty() || hour.len() > 2 || !all_digits(hour) || hour.parse::<u8>().ok()? > 24 {
++        return None;
++    }
++    let (body, end) = split_suffix(word);
++    let minute = body.strip_prefix('0').filter(|m| m.len() == 1 && all_digits(m))?;
++    Some(((minute != "0").then_some(minute), end))
++}
++
+ /// English readings that need the word before: opening hours, "open 9-5" read "open 9 to 5"
+ /// though the range runs down, and a unit after a number, "180 hp" read "180 horsepower", "2 m"
+ /// "2 meters" and "5,000 mAh" "5 thousand milliamp hours".
+diff --git a/ptts/src/preprocess/rewrite.rs b/ptts/src/preprocess/rewrite.rs
+--- a/ptts/src/preprocess/rewrite.rs
++++ b/ptts/src/preprocess/rewrite.rs
+@@ -10,6 +10,7 @@ mod dashed_digits;
+ mod dates;
+ mod elongations;
+ mod emails;
++mod french;
+ mod hindi;
+ mod japanese;
+ mod letters;
+@@ -55,6 +56,8 @@ const RULES: &[Rule] = &[
+     Rule { name: "abbreviations", rewrite: abbreviations::abbreviations, default: true },
+     Rule { name: "elongations", rewrite: elongations::elongations, default: true },
+     Rule { name: "local-dates", rewrite: local_dates::local_dates, default: true },
++    // Only a whole utterance can be an isolated Arabic letter.
++    Rule { name: "letters", rewrite: |_, _| None, default: true },
+     Rule { name: "phones", rewrite: phones::phones, default: false },
+     Rule { name: "times", rewrite: times::times, default: false },
+     Rule { name: "dates", rewrite: dates::dates, default: false },
+@@ -373,6 +376,9 @@ pub(super) fn rewrite_text(
+     rules: Rules,
+     unclaimed: impl Fn(&str) -> String,
+ ) -> String {
++    if lang == Lang::Ar && rules.has("letters") && let Some(name) = letters::arabic_alone(text) {
++        return name;
++    }
+     let words: Vec<&str> = text.split(' ').collect();
+     let mut out: Vec<String> = Vec::with_capacity(words.len());
+     let mut i = 0;
+@@ -404,6 +410,23 @@ pub(super) fn rewrite_text(
+             i += 1;
+             continue;
+         }
++        if lang == Lang::Fr && rules.has("numbers") {
++            if let Some(read) = numbers::french_decade(prev, words[i]) {
++                out.push(read);
++                i += 1;
++                continue;
++            }
++            if let Some((minutes, end)) =
++                numbers::french_minutes(i.checked_sub(2).map(|j| words[j]), prev, words[i])
++            {
++                match minutes {
++                    Some(minutes) => out.push(format!("{minutes}{end}")),
++                    None => out.last_mut().into_iter().for_each(|h| h.push_str(end)),
++                }
++                i += 1;
++                continue;
++            }
++        }
+         if lang == Lang::En
+             && rules.has("numbers")
+             && let Some(read) = numbers::after(prev, words[i])
+@@ -427,6 +450,9 @@ pub(super) fn rewrite_text(
+             continue;
+         }
+         let span = None
++            .or_else(|| {
++                (lang == Lang::Fr).then(|| french::span(&words[..i], &words[i..], rules)).flatten()
++            })
+             .or_else(|| {
+                 rules.has("currency").then(|| currency::scaled(&words[i..], lang)).flatten()
+             })
+@@ -560,7 +586,7 @@ mod tests {
+         assert_eq!("all".parse::<Rules>().unwrap(), Rules::ALL);
+         assert_eq!("default".parse::<Rules>().unwrap(), Rules::DEFAULT);
+         let default = "numbers,currency,dashed-digits,codes,emails,urls,abbreviations,elongations,\
+-                       local-dates"
++                       local-dates,letters"
+             .parse::<Rules>()
+             .unwrap();
+         assert_eq!(default, Rules::DEFAULT);

@@ -80,11 +80,6 @@ class PolishNumbersTests(unittest.TestCase):
             "30 z 201": "trzydzieści z dwieście jeden",
             "2 z 121": "dwa z sto dwadzieścia jeden",
             "22 z 337": "dwadzieścia dwa z trzysta trzydzieści siedem",
-            "Kosz  3\u00a0z  63.": "Kosz, trzy z-sześćdziesiąt trzy.",
-            "Folder 2 12 z 63": "Folder dwa, dwanaście z-sześćdziesiąt trzy",
-            "Windows 11 skrót 22 z 63": "Windows jedenaście skrót, dwadzieścia dwa z-sześćdziesiąt trzy",
-            "Program 2.0.13 skrót 31 z 63": "Program 2.0.13 skrót, trzydzieści jeden z-sześćdziesiąt trzy",
-            "REAPER x64 31 z 63": "REAPER x64, trzydzieści jeden z-sześćdziesiąt trzy",
             "Pulpit lista z 63 elementami": "Pulpit lista z sześćdziesięcioma trzema elementami",
             "63 elementy": "sześćdziesiąt trzy elementy",
             "Lista z 2 ikonami": "Lista z dwiema ikonami",
@@ -120,6 +115,31 @@ class PolishNumbersTests(unittest.TestCase):
                     "1 z 2 elementów", "12 345 elementów", "1 z 2 ikon")
         self.check({text: text for text in examples})
 
+    def test_prose_ending_in_a_quantity_is_not_a_list_position(self):
+        examples = ("Zosta\u0142y 2 z 3.", "Kupi\u0142em 2 z 6", "Widz\u0119 3 z 63!",
+                    "Kosz  3\u00a0z  63.", "Folder 2 12 z 63", "Windows 11 skr\u00f3t 22 z 63",
+                    "Program 2.0.13 skr\u00f3t 31 z 63", "Uruchom REAPER x64 31 z 63",
+                    "C:\\Apps\\REAPER-x64.exe", "https://example.org/x64", "REAPER x64 7 z 6",
+                    "4x64", "abc-x64", "x64.exe", "REAPER x64 3 z 2026 roku")
+        self.check({text: text for text in examples})
+
+    def test_application_caption_and_architecture_can_be_read_in_polish(self):
+        self.check({
+            "x64": "iks sześćdziesiąt cztery",
+            "X86.": "iks osiemdziesiąt sześć.",
+            "REAPER x64": "REAPER iks sześćdziesiąt cztery",
+            "REAPER x64 31 z 63": "REAPER iks sześćdziesiąt cztery trzydzieści jeden z-sześćdziesiąt trzy",
+            "EDITOR x86 2 z 3.": "EDITOR iks osiemdziesiąt sześć dwa z trzy.",
+        })
+
+    def test_reading_quantities_take_the_genitive(self):
+        self.check({
+            "Przeczytałem 2 z 3.": "Przeczytałem dwa z trzech.",
+            "Przeczytałam 31 z 63": "Przeczytałam trzydzieści jeden z sześćdziesięciu trzech",
+            "Przeczytano 4 z 100.": "Przeczytano cztery ze stu.",
+            "2 z 3": "dwa z trzy",
+        })
+
     def test_dates_with_named_months(self):
         self.check({
             "W sobotę 21 marca 2026 roku na dworcu w Bytomiu zebrała się grupa miłośników radia.":
@@ -137,6 +157,8 @@ class PolishNumbersTests(unittest.TestCase):
                 "tysiąc dziewięćset dziewięćdziesiątego dziewiątego roku.",
             "W sobotę 21 marca 2026 r. po 40 minutach.":
                 "W sobotę dwudziestego pierwszego marca dwa tysiące dwudziestego szóstego roku po czterdziestu minutach.",
+            "Wydano 1 maja 2025 roku.": "Wydano pierwszego maja dwa tysiące dwudziestego piątego roku.",
+            "Opublikowano 3 marca 2021 r.": "Opublikowano trzeciego marca dwa tysiące dwudziestego pierwszego roku.",
         })
 
     def test_leave_incomplete_invalid_and_ambiguous_dates_alone(self):
@@ -145,6 +167,7 @@ class PolishNumbersTests(unittest.TestCase):
             "w sobotę 31 kwietnia 2026 roku", "dnia 29 lutego 1900 roku", "dnia 29 lutego 2025 roku",
             "dnia 0 marca 2026 roku", "dnia 21 marca 2026 rokupodobnego", "w sobotę 21 marca\n2026 roku",
             "przed 21 marca 2026 roku", "21 marca 2026 roku", "ul. 3 Maja 2026", "ID-21 marca 2026 roku",
+            "Wydano 31 kwietnia 2025 roku.", "Wydano 1 maja", "Wydano 1 maja 2025 zł",
         )
         self.check({text: text for text in examples})
 

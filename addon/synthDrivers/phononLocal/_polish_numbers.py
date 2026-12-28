@@ -82,7 +82,7 @@ _MONTHS = ("stycznia", "lutego", "marca", "kwietnia", "maja", "czerwca",
            "lipca", "sierpnia", "września", "października", "listopada", "grudnia")
 _DATE = re.compile(
     r"(?<![\w/-])(?P<context>we?[ \t\u00a0]+(?:poniedziałek|wtorek|środę|czwartek|piątek|sobotę|niedzielę),?"
-    r"|od|do|dnia|(?P<today>dziś|dzisiaj)[ \t\u00a0]+jest)"
+    r"|od|do|dnia|wydano|opublikowano|(?P<today>dziś|dzisiaj)[ \t\u00a0]+jest)"
     r"(?P<before>[ \t\u00a0]+)(?P<day>[0-9]{1,2})"
     r"(?P<month>[ \t\u00a0]+(?:" + "|".join(_MONTHS) + r")[ \t\u00a0]+)"
     r"(?P<year>19[0-9]{2}|20[0-9]{2})(?P<after>[ \t\u00a0]+)(?P<unit>roku\b|r\.(?!\w))",
@@ -116,8 +116,11 @@ def _named_date(match):
 _INTEGER = re.compile(r"(?:0|[1-9][0-9]{0,5})")
 _VALUE = re.compile(r"([-−]?)(0|[1-9][0-9]{0,5})([.,;:!?]?)")
 _POSITION = re.compile(r"(?<!\S)([1-9][0-9]{0,2})[ \t\u00a0]+[zZ][ \t\u00a0]+([1-9][0-9]{0,2})([.,;:!?]?\s*)\Z")
-_LABEL_NUMBER = re.compile(r"(?<!\S)([1-9][0-9]{0,2})(?=(?:\s+skrót)?\s*\Z)", re.IGNORECASE)
+_ARCHITECTURE = re.compile(r"[xX](64|86)([.,;:!?]?)")
+_APPLICATION_CAPTION = re.compile(r"([ \t\u00a0]*[A-Z][A-Z0-9_-]+[ \t\u00a0]+)[xX](64|86)([ \t\u00a0]*)")
 _SELECTION = frozenset(("wybrali", "wybrano", "zaznaczono"))
+_PARTITIVE_AFTER = _SELECTION.union(("przeczytałem", "przeczytałam", "przeczytał", "przeczytała",
+                                     "przeczytali", "przeczytały", "przeczytano"))
 _CARDINAL_AFTER = _SELECTION.union(("numer", "numer:", "nr", "nr.", "dokładnie"))
 _GENITIVE_AFTER = frozenset(("od", "do", "dla", "bez", "z", "ze", "około", "poniżej", "powyżej"))
 _LOCATIVE_AFTER = frozenset(("po", "na", "w", "przy"))
@@ -136,6 +139,13 @@ _ORDINAL_ENDINGS = {"edycja": "a", "próba": "a", "rocznica": "a", "urodziny": "
 _END = ".,;:!?"
 
 
+def _application_caption(text):
+    match = _APPLICATION_CAPTION.fullmatch(text)
+    if match:
+        return f"{match[1]}iks {_cardinal(int(match[2]))}{match[3]}"
+    return None
+
+
 def _position(text):
     # Match only a trailing position. Four digits after "z" could be a year.
     match = _POSITION.search(text)
@@ -145,18 +155,18 @@ def _position(text):
     if index > total:
         return text
     label = text[:match.start()]
-    # In "Folder 2 12 z 63", keep the label number separate from the position.
-    number = _LABEL_NUMBER.search(label)
-    if number and not label[:number.start()].rstrip()[-1:].isdigit():
-        label = label[:number.start()] + _cardinal(int(number[1])) + label[number.end():]
     name = label.rstrip()
     last = name.rsplit(None, 1)[-1].casefold() if name else ""
-    # A selection such as "Wybrano 3 z 63" takes the genitive, unlike a position.
-    if last in _SELECTION:
+    # A quantity selected or read takes the genitive, unlike a position.
+    if last in _PARTITIVE_AFTER:
         link = "ze" if 100 <= total < 200 else "z"
         return f"{label}{_cardinal(index)} {link} {_oblique(total)}{match[3]}"
-    if name and name[-1] not in _END and last not in _CARDINAL_AFTER:
-        label = name + ", "
+    # A compact app caption such as REAPER x64 is distinguishable from prose.
+    if name:
+        caption = _application_caption(label)
+        if caption is None:
+            return text
+        label = caption
     count = _cardinal(total)
     # A synthesis-only hyphen keeps the short "z" audible before "sz".
     joiner = "z-" if count.startswith("sz") else "z "
@@ -207,6 +217,12 @@ def expand(text):
     if not re.search("[0-9]", text):
         return text
     stripped = text.strip()
+    architecture = _ARCHITECTURE.fullmatch(stripped)
+    if architecture:
+        return text.replace(stripped, f"iks {_cardinal(int(architecture[1]))}{architecture[2]}", 1)
+    caption = _application_caption(text)
+    if caption is not None:
+        return caption
     single = _VALUE.fullmatch(stripped)
     if single:
         sign, digits, end = single.groups()

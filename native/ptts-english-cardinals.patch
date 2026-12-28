@@ -1,0 +1,218 @@
+diff --git a/ptts/src/preprocess/english_reading.rs b/ptts/src/preprocess/english_reading.rs
+--- a/ptts/src/preprocess/english_reading.rs
++++ b/ptts/src/preprocess/english_reading.rs
+@@ -60,14 +60,14 @@ fn word(body: &str) -> Option<&'static str> {
+     }
+ }
+ 
+-fn british_cardinal(n: u64) -> String {
++fn cardinal_words(n: u64, british: bool) -> String {
+     for (scale, name) in [(1_000_000_000, "billion"), (1_000_000, "million"), (1_000, "thousand"), (100, "hundred")] {
+         if n >= scale {
+             let tail = n % scale;
+-            let mut head = format!("{} {name}", british_cardinal(n / scale));
++            let mut head = format!("{} {name}", cardinal_words(n / scale, british));
+             if tail != 0 {
+-                head.push_str(if tail < 100 { " and " } else { " " });
+-                head.push_str(&british_cardinal(tail));
++                head.push_str(if british && tail < 100 { " and " } else { " " });
++                head.push_str(&cardinal_words(tail, british));
+             }
+             return head;
+         }
+@@ -75,29 +75,25 @@ fn british_cardinal(n: u64) -> String {
+     cardinal(n as u8).into_owned()
+ }
+ 
+-fn large_quantity(body: &str, whole: bool, previous: &str, before: &str, next: &str) -> Option<String> {
+-    const MIN: u64 = 100;
++fn quantity(body: &str, whole: bool, previous: &str, before: &str, next: &str, british: bool) -> Option<String> {
+     const MAX: u64 = 999_999_999_999;
+     const CURRENCIES: &[&str] = &["pound", "pounds", "dollar", "dollars", "euro", "euros",
+         "pence", "cent", "cents", "gbp", "usd", "eur", "aud", "cad"];
+     const COUNT_CUES: &[&str] = &["about", "exactly", "nearly", "approximately", "over", "under",
+         "are", "were", "has", "have", "contains", "counted"];
++    const MONTHS: &[&str] = &[
++        "jan", "january", "feb", "february", "mar", "march", "apr", "april", "may", "jun", "june",
++        "jul", "july", "aug", "august", "sep", "sept", "september", "oct", "october", "nov",
++        "november", "dec", "december",
++    ];
+     let is = |set: &[&str], word: &str| set.iter().any(|x| word.eq_ignore_ascii_case(x));
+-    if next.starts_with(['\u{a3}', '$', '\u{20ac}', '%']) || is(CURRENCIES, next.trim_end_matches(['.', ',', '!','?'])) {
+-        return None;
+-    }
+-    if !(whole || is(COUNT_CUES, previous)
+-        || ((previous.eq_ignore_ascii_case("is") || previous.eq_ignore_ascii_case("was"))
+-            && is(&["total", "count"], before))
+-        || (previous.is_empty() && !next.is_empty()
+-            && next.bytes().all(|b| b.is_ascii_alphabetic() || b".,!?".contains(&b))))
++    if (body.len() > 1 && body.starts_with('0'))
++        || !body.bytes().all(|b| b.is_ascii_digit() || b == b',')
+     {
+         return None;
+     }
+-    if body.starts_with('0') || !body.bytes().all(|b| b.is_ascii_digit() || b == b',') {
+-        return None;
+-    }
+-    let value = if body.contains(',') {
++    let grouped = body.contains(',');
++    let value = if grouped {
+         let mut groups = body.split(',');
+         let first = groups.next()?;
+         if !(1..=3).contains(&first.len()) { return None; }
+@@ -108,7 +104,33 @@ fn large_quantity(body: &str, whole: bool, previous: &str, before: &str, next: &
+     } else {
+         body.parse().ok()?
+     };
+-    (MIN..=MAX).contains(&value).then(|| british_cardinal(value))
++    // Keep split amounts, measurements, code groups and expressions with their native rules.
++    const CLAUSE_END: [char; 6] = ['.', ',', '!', '?', ')', ']'];
++    let previous = previous.trim_end_matches(CLAUSE_END);
++    let next = next.trim_end_matches(CLAUSE_END);
++    let structured = |s: &str| {
++        s.starts_with(|c: char| {
++            c.is_ascii_digit() || super::rewrite::is_currency_symbol(c)
++                || matches!(c, '%' | '°' | '℃' | '℉' | '+' | '-' | '=' | '/' | '#' | '*')
++        }) || is(CURRENCIES, s)
++    };
++    let area = next.strip_suffix(['2', '3'])
++        .is_some_and(|unit| unit == "m" || super::SLASH_UNITS.contains(&unit));
++    let calendar_day = (1..=31).contains(&value) && (is(MONTHS, previous) || is(MONTHS, next));
++    let clock_hour = (1..=12).contains(&value) && is(&["am", "a.m", "pm", "p.m"], next);
++    if structured(previous) || structured(next) || area || next.contains('/')
++        || super::SLASH_UNITS.contains(&next) || calendar_day || clock_hour
++    {
++        return None;
++    }
++    // A short four-digit tail needs British "and", including years such as 2026.
++    // Keep other ungrouped large numbers subject to the existing context checks.
++    let short_thousands = (1_000..10_000).contains(&value) && (1..100).contains(&(value % 1_000));
++    let large_quantity = british && (short_thousands || whole || grouped || is(COUNT_CUES, previous)
++        || (is(&["is", "was"], previous) && is(&["total", "count"], before))
++        || (previous.is_empty() && !next.is_empty() && next.bytes().all(|b| b.is_ascii_alphabetic())));
++    ((!whole || value >= 10) && (value < 1_000 || (value <= MAX && large_quantity)))
++        .then(|| cardinal_words(value, british))
+ }
+ 
+ pub(super) fn rewrite(input: &str, numbers: bool, words: bool, british: bool) -> Cow<'_, str> {
+@@ -128,15 +150,11 @@ pub(super) fn rewrite(input: &str, numbers: bool, words: bool, british: bool) ->
+             let body = content.trim_end_matches(['.', ',', '!', '?', ')', ']', '"', '\u{201d}']);
+             let replacement = if numbers && body.contains(':') {
+                 clock(body, standalone, previous, before).map(Cow::Owned)
+-            } else if numbers && standalone && body.len() == 2 && body.as_bytes()[0] != b'0'
+-                && body.bytes().all(|b| b.is_ascii_digit())
+-            {
+-                body.parse::<u8>().ok().map(cardinal)
+             } else {
+                 let next = &input[offset + span.len()..];
+-                let number = (numbers && british && body.starts_with(|c: char| c.is_ascii_digit()))
+-                    .then(|| large_quantity(body, standalone, previous, before,
+-                                           next.split_whitespace().next().unwrap_or("")))
++                let number = (numbers && body.starts_with(|c: char| c.is_ascii_digit()))
++                    .then(|| quantity(body, standalone, previous, before,
++                                      next.split_whitespace().next().unwrap_or(""), british))
+                     .flatten();
+                 number.map(Cow::Owned).or_else(|| words.then(|| word(body).map(Cow::Borrowed)).flatten())
+             };
+@@ -163,6 +181,76 @@ pub(super) fn rewrite(input: &str, numbers: bool, words: bool, british: bool) ->
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn reads_plain_cardinals_in_english_sentences() {
++        let gb: super::super::Normalize = "en-gb".parse().unwrap();
++        let us: super::super::Normalize = "en-us".parse().unwrap();
++        for (input, uk, american) in [
++            ("Day 356, week 52 of 2026, remaining days 9.",
++             "Day three hundred and fifty-six, week fifty-two of two thousand and twenty-six, remaining days nine.",
++             "Day three hundred fifty-six, week fifty-two of 2026, remaining days nine."),
++            ("Remaining days 124.", "Remaining days one hundred and twenty-four.",
++             "Remaining days one hundred twenty-four."),
++            ("There are 12 results.", "There are twelve results.", "There are twelve results."),
++            ("0 left.", "zero left.", "zero left."),
++            ("356", "three hundred and fifty-six", "three hundred fifty-six"),
++        ] {
++            assert_eq!(gb.apply(input), uk, "{input}");
++            assert_eq!(us.apply(input), american, "{input}");
++        }
++        for remaining in 0..=366 {
++            let input = format!("Remaining days {remaining}.");
++            for policy in [gb, us] {
++                assert!(!policy.apply(&input).bytes().any(|b| b.is_ascii_digit()), "{input}");
++            }
++        }
++    }
++
++    #[test]
++    fn reads_british_thousands_with_a_short_remainder() {
++        for (input, expected) in [
++            ("Value 1005.", "Value one thousand and five."),
++            ("Value 3004.", "Value three thousand and four."),
++            ("Value 9099.", "Value nine thousand and ninety-nine."),
++        ] {
++            assert_eq!(rewrite(input, true, true, true), expected, "{input}");
++            assert_eq!(rewrite(input, true, true, false), input, "{input}");
++        }
++        for input in [
++            "Value 1533.", "Value 3000.", "Value 3100.", "Value 10001.",
++            "Version v2.026.", "On 2026-12-22.", "On 22/12/2026.",
++            "It costs £2026.50.", "Value 002026.", "The code is ID-2026.",
++        ] {
++            assert_eq!(rewrite(input, true, true, true), input, "{input}");
++        }
++        for thousands in 1..=9 {
++            for tail in 1..100 {
++                let input = format!("Value {}.", thousands * 1_000 + tail);
++                assert!(rewrite(&input, true, true, true).contains(" thousand and "), "{input}");
++                assert_eq!(rewrite(&input, true, true, false), input, "{input}");
++            }
++        }
++    }
++
++    #[test]
++    fn english_cardinals_keep_structured_numbers_under_their_own_rules() {
++        let gb: super::super::Normalize = "en-gb".parse().unwrap();
++        let us: super::super::Normalize = "en-us".parse().unwrap();
++        for input in [
++            "In 1999.", "On 20/12/2015.", "£35.17", "GBP 34", "It costs 34 dollars.",
++            "v1.2.3", "34.5%", "Phone 020 356 124.", "ID-356", "On 356 km2.",
++            "Version 003.", "The train is due at 13:25.", "The ratio was 13:25.",
++        ] {
++            assert_eq!(gb.apply(input), us.apply(input), "{input}");
++        }
++        assert_eq!(gb.apply("about 1533"), "about one thousand five hundred and thirty-three");
++        assert_eq!(gb.apply("1,105 applications"), "one thousand one hundred and five applications");
++        for policy in [gb, us] {
++            assert_eq!(policy.apply("On 12 March 1999."), "On 12 March 1999.");
++            assert_eq!(policy.apply("On Sep. 4 at 9 p.m."), "On September 4 at 9 p.m.");
++        }
++    }
++
+     #[test]
+     fn reading_short_numbers_and_clocks() {
+         for (input, expected) in [
+@@ -192,10 +280,11 @@ mod tests {
+             "PIANO@example.com", "C:\\PIANO", "£35.17", "3.14", "34%", "34 kg", "00034", "7",
+             "v13.25.1", "13:99.", "3:25", "Psalm 13:25.", "The ratio is 13:25.",
+             "The ratio at 13:25", "The score was 13:25.", "ID-34", "1-800-123-4567", "at 3:30 PM",
+-            "13:25:41", "34 and 35",
++            "13:25:41", "34 035",
+         ] {
+             assert!(matches!(rewrite(input, true, true, true), Cow::Borrowed(value) if value == input), "{input}");
+         }
++        assert_eq!(rewrite("34 and 35", true, true, false), "thirty-four and thirty-five");
+         assert_eq!(rewrite("PIANO 13:25", false, false, true), "PIANO 13:25");
+     }
+ }
+diff --git a/ptts/src/preprocess.rs b/ptts/src/preprocess.rs
+--- a/ptts/src/preprocess.rs
++++ b/ptts/src/preprocess.rs
+@@ -2390,7 +2390,7 @@ mod tests {
+             ("Rated ★★★★☆, or ★★★½.", "Rated 4 out of 5 stars, or 3 point 5 stars."),
+             ("Wait ~10 minutes, ±2.", "Wait about 10 minutes, plus or minus 2."),
+             ("I ❤️ NY, dial *67, it's 4.5%.", "I love NY, dial star 67, it's 4.5%."),
+-            ("Press 1, then #.", "Press 1, then #."),
++            ("Press 1, then #.", "Press one, then #."),
+             ("That was sooo good.", "That was so good."),
+             ("He said, \"go home!\"", "He said, \"go home!"),
+             ("It's the boys'", "It's the boys'"),
