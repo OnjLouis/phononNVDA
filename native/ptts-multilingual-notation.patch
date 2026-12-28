@@ -1,0 +1,649 @@
+diff --git a/ptts/src/preprocess.rs b/ptts/src/preprocess.rs
+--- a/ptts/src/preprocess.rs
++++ b/ptts/src/preprocess.rs
+@@ -12,6 +12,8 @@
+ //! the language is worse than doing nothing.
+ 
+ mod english_reading;
++mod german_reading;
++mod reading_notation;
+ mod rewrite;
+ 
+ pub use rewrite::{Rules, rewrite_word};
+@@ -1327,6 +1329,10 @@
+ /// Then each word goes to the `rules`, and `@` and `+` are spelled out only in the words no rule
+ /// claimed, since the email and phone rules read them.
+ pub fn normalize_text(input: &str, lang: Lang, rules: Rules) -> String {
++    let notation = rules.has("numbers").then(|| reading_notation::rewrite(input, lang));
++    let input = notation.as_deref().unwrap_or(input);
++    let german = (lang == Lang::De && rules.has("numbers")).then(|| german_reading::rewrite(input));
++    let input = german.as_deref().unwrap_or(input);
+     let english = (lang == Lang::En)
+         .then(|| english_reading::rewrite(input, rules.has("numbers"), rules.has("abbreviations"),
+                                           rules.uses_british_english()));
+diff --git a/ptts/src/preprocess/reading_notation.rs b/ptts/src/preprocess/reading_notation.rs
+new file mode 100644
+--- /dev/null
++++ b/ptts/src/preprocess/reading_notation.rs
+@@ -0,0 +1,306 @@
++//! Expand ambiguous notation only when the adjacent words identify its meaning.
++use super::Lang;
++use std::borrow::Cow;
++
++fn fraction(lang: Lang, value: &str, unit: &str) -> Option<String> {
++    let index = match value {
++        "1/4" => 0,
++        "1/2" => 1,
++        "3/4" => 2,
++        _ => return None,
++    };
++    // The unit changes gender, case or even word order in several languages.
++    let forms = match (lang, unit) {
++        (Lang::En, "hour") => ["a quarter of an hour", "half an hour", "three quarters of an hour"],
++        (Lang::En, "litre") => ["a quarter of a litre", "half a litre", "three quarters of a litre"],
++        (Lang::En, "liter") => ["a quarter of a liter", "half a liter", "three quarters of a liter"],
++        (Lang::Fr, "heure") => ["un quart d'heure", "une demi-heure", "trois quarts d'heure"],
++        (Lang::Fr, "litre") => ["un quart de litre", "un demi-litre", "trois quarts de litre"],
++        (Lang::Es, "hora") => ["un cuarto de hora", "media hora", "tres cuartos de hora"],
++        (Lang::Es, "litro") => ["un cuarto de litro", "medio litro", "tres cuartos de litro"],
++        (Lang::Pt, "hora") => ["um quarto de hora", "meia hora", "três quartos de hora"],
++        (Lang::Pt, "litro") => ["um quarto de litro", "meio litro", "três quartos de litro"],
++        (Lang::Ar, "ساعة" | "لتر" | "دقيقة" | "متر") => {
++            let part = ["ربع", "نصف", "ثلاثة أرباع"][index];
++            return Some(format!("{part} {unit}"));
++        }
++        (Lang::Ko, "시간" | "리터" | "미터") => {
++            let part = ["사분의 일", "이분의 일", "사분의 삼"][index];
++            return Some(format!("{part} {unit}"));
++        }
++        (Lang::Pl, "godziny" | "litra" | "metra" | "minuty") => {
++            let part = ["jedna czwarta", "pół", "trzy czwarte"][index];
++            return Some(format!("{part} {unit}"));
++        }
++        (Lang::Sv, "timme" | "liter" | "meter") => {
++            let part = ["en fjärdedels", "en halv", "tre fjärdedels"][index];
++            return Some(format!("{part} {unit}"));
++        }
++        (Lang::Fi, "tuntia") => ["neljännestunti", "puoli tuntia", "kolme neljäsosaa tunnista"],
++        (Lang::Fi, "litraa") => ["neljänneslitra", "puoli litraa", "kolme neljäsosaa litrasta"],
++        (Lang::No, "time") => ["et kvarter", "en halv time", "tre kvarter"],
++        (Lang::No, "liter") => ["en kvart liter", "en halv liter", "tre kvart liter"],
++        (Lang::It, "ora") => ["un quarto d'ora", "mezz'ora", "tre quarti d'ora"],
++        (Lang::It, "litro") => ["un quarto di litro", "mezzo litro", "tre quarti di litro"],
++        (Lang::Nl, "uur") => ["een kwartier", "een half uur", "drie kwartier"],
++        (Lang::Nl, "liter") => ["een kwart liter", "een halve liter", "drie kwart liter"],
++        _ => return None,
++    };
++    Some(forms[index].into())
++}
++
++fn ratio(lang: Lang, body: &str, cue: &str) -> Option<String> {
++    let (a, b) = body.split_once(':')?;
++    if a.is_empty() || a.len() > 3 || b.len() != 1 || (a.len() > 1 && a.starts_with('0'))
++        || !a.bytes().chain(b.bytes()).all(|c| c.is_ascii_digit())
++    {
++        return None;
++    }
++    let join = match (lang, cue) {
++        (Lang::En, "ratio") => "to",
++        (Lang::Fr, "rapport" | "ratio") => "pour",
++        (Lang::Fr, "score" | "résultat") => "à",
++        (Lang::Es, "proporción" | "relación" | "resultado" | "marcador") => "a",
++        (Lang::Pt, "proporção" | "relação") => "para",
++        (Lang::Pt, "resultado" | "placar") => "a",
++        (Lang::Ar, "نسبة" | "النسبة") => "إلى",
++        (Lang::Ar, "نتيجة" | "النتيجة") => "مقابل",
++        (Lang::Hi, "स्कोर") => "बनाम",
++        (Lang::Ko, "비율" | "점수") => "대",
++        (Lang::Pl, "proporcja" | "stosunek" | "wynik") => "do",
++        (Lang::Sv, "förhållande" | "bildförhållande") => "till",
++        (Lang::No, "forhold" | "sideforhold") => "til",
++        (Lang::No | Lang::Sv, "resultat") => "mot",
++        (Lang::Fi, "suhde" | "kuvasuhde") => "suhteessa",
++        (Lang::Fi, "tulos") => "vastaan",
++        (Lang::It, "rapporto" | "risultato" | "punteggio") => "a",
++        (Lang::Nl, "verhouding" | "beeldverhouding") => "staat tot",
++        (Lang::Nl, "uitslag" | "score") => "tegen",
++        (Lang::Ja, "比率" | "得点" | "割合") => return Some(format!("{a}対{b}")),
++        _ => return None,
++    };
++    Some(format!("{a} {join} {b}"))
++}
++
++fn recording(lang: Lang, body: &str) -> Option<String> {
++    let (label, suffix) = body.split_once(['-', '‐', '‑'])?;
++    if !matches!((lang, label),
++        (Lang::Ko, "녹음" | "테이크" | "트랙" | "파일") |
++        (Lang::Ja, "録音" | "テイク" | "トラック" | "ファイル"))
++    {
++        return None;
++    }
++    let id = match suffix.split_once('.') {
++        Some((id, ext)) if ext.eq_ignore_ascii_case("wav") || ext.eq_ignore_ascii_case("mp3") => id,
++        None => suffix,
++        _ => return None,
++    };
++    if id.is_empty() || id.len() > 6 || !id.bytes().all(|c| c.is_ascii_digit()) {
++        return None;
++    }
++    Some(format!("{label} {suffix}"))
++}
++
++fn cue<'a>(lang: Lang, history: &[&'a str; 3]) -> &'a str {
++    let [first, second, last] = *history;
++    match (lang, second, last) {
++        (Lang::Fr, "est", "de") => first,
++        (Lang::En, _, "is" | "of") | (Lang::Fr, _, "est" | "de") | (Lang::Es, _, "es")
++        | (Lang::It, _, "è") | (Lang::Pt, _, "é")
++        | (Lang::Pt, _, "foi") | (Lang::Nl, _, "is" | "van") => second,
++        _ => last,
++    }
++}
++
++pub(super) fn rewrite(input: &str, lang: Lang) -> Cow<'_, str> {
++    let check_labels = matches!(lang, Lang::Ko | Lang::Ja);
++    if lang == Lang::De || !(input.contains(['/', ':']) || (check_labels && input.contains(['-', '‐', '‑']))) {
++        return Cow::Borrowed(input);
++    }
++    let mut words = input.split_whitespace().peekable();
++    let mut history = ["", "", ""];
++    let mut out = String::new();
++    let mut copied = 0;
++    let offset = |word: &str| word.as_ptr() as usize - input.as_ptr() as usize;
++    let mut previous_end = 0;
++    let trim = |c| matches!(c, '.' | ',' | '!' | '?' | ';' | '،' | '؟' | '。' | '、');
++    while let Some(word) = words.next() {
++        let start = offset(word);
++        if input[previous_end..start].contains(['\r', '\n']) {
++            history = ["", "", ""];
++        }
++        let body = word.trim_end_matches(trim);
++        let mut last = word;
++        let mut suffix = &word[body.len()..];
++        let reading = if body.contains(':') {
++            let key = cue(lang, &history).trim_end_matches(':').to_lowercase();
++            ratio(lang, body, &key)
++        } else if matches!(body, "1/2" | "1/4" | "3/4") && suffix.is_empty()
++            && let Some(&next) = words.peek()
++            && !input[start + word.len()..offset(next)].contains(['\n', '\r'])
++        {
++            let unit = next.trim_end_matches(trim);
++            fraction(lang, body, unit).inspect(|_| {
++                last = next;
++                suffix = &next[unit.len()..];
++                words.next();
++            })
++        } else if check_labels {
++            recording(lang, body)
++        } else {
++            None
++        };
++        previous_end = offset(last) + last.len();
++        if let Some(spoken) = reading {
++            out.push_str(&input[copied..start]);
++            out.push_str(&spoken);
++            out.push_str(suffix);
++            copied = previous_end;
++        }
++        history = [history[1], history[2], last];
++    }
++    if copied == 0 {
++        return Cow::Borrowed(input);
++    }
++    out.push_str(&input[copied..]);
++    Cow::Owned(out)
++}
++
++#[cfg(test)]
++mod tests {
++    use crate::preprocess::{normalize_text, Lang, Rules};
++
++    #[test]
++    fn localized_measures_and_scores() {
++        let mut failures = vec![];
++        for (lang, examples) in [
++            (Lang::En, [
++                ("3/4 hour", "three quarters of an hour"),
++                ("1/2 litre", "half a litre"),
++                ("ratio 4:1", "ratio 4 to 1"),
++                ("score 3:2", "score three to two"),
++            ]),
++            (Lang::Fr, [
++                ("3/4 heure", "trois quarts d'heure"),
++                ("1/2 litre", "un demi-litre"),
++                ("rapport 4:1", "rapport 4 pour 1"),
++                ("score 3:2", "score 3 à 2"),
++            ]),
++            (Lang::De, [
++                ("3/4 Stunde", "drei Viertel Stunde"),
++                ("1/2 Liter", "ein halber Liter"),
++                ("Verhältnis 4:1", "Verhältnis vier zu eins"),
++                ("Spielstand 3:2", "Spielstand drei zu zwei"),
++            ]),
++            (Lang::Es, [
++                ("3/4 hora", "tres cuartos de hora"),
++                ("1/2 litro", "medio litro"),
++                ("proporción 4:1", "proporción 4 a 1"),
++                ("resultado 3:2", "resultado 3 a 2"),
++            ]),
++            (Lang::Pt, [
++                ("3/4 hora", "três quartos de hora"),
++                ("1/2 litro", "meio litro"),
++                ("proporção 4:1", "proporção 4 para 1"),
++                ("resultado 3:2", "resultado 3 a 2"),
++            ]),
++            (Lang::Ar, [
++                ("3/4 ساعة", "ثلاثة أرباع ساعة"),
++                ("1/2 لتر", "نصف لتر"),
++                ("النسبة 4:1", "النسبة 4 إلى 1"),
++                ("النتيجة 3:2", "النتيجة 3 مقابل 2"),
++            ]),
++            (Lang::Hi, [
++                ("3/4 घंटे", "तीन-चौथाई घंटे"),
++                ("1/2 लीटर", "आधा लीटर"),
++                ("अनुपात 4:1", "अनुपात चार अनुपात एक"),
++                ("स्कोर 3:2", "स्कोर तीन बनाम दो"),
++            ]),
++            (Lang::Ko, [
++                ("3/4 시간", "사분의 삼 시간"),
++                ("1/2 리터", "이분의 일 리터"),
++                ("비율 4:1", "비율 4 대 1"),
++                ("점수 3:2", "점수 3 대 2"),
++            ]),
++            (Lang::Pl, [
++                ("3/4 godziny", "trzy czwarte godziny"),
++                ("1/2 litra", "pół litra"),
++                ("proporcja 4:1", "proporcja 4 do 1"),
++                ("wynik 3:2", "wynik 3 do 2"),
++            ]),
++            (Lang::Sv, [
++                ("3/4 timme", "tre fjärdedels timme"),
++                ("1/2 liter", "en halv liter"),
++                ("förhållande 4:1", "förhållande 4 till 1"),
++                ("resultat 3:2", "resultat 3 mot 2"),
++            ]),
++            (Lang::Fi, [
++                ("3/4 tuntia", "kolme neljäsosaa tunnista"),
++                ("1/2 litraa", "puoli litraa"),
++                ("suhde 4:1", "suhde 4 suhteessa 1"),
++                ("tulos 3:2", "tulos 3 vastaan 2"),
++            ]),
++            (Lang::No, [
++                ("3/4 time", "tre kvarter"),
++                ("1/2 liter", "en halv liter"),
++                ("forhold 4:1", "forhold 4 til 1"),
++                ("resultat 3:2", "resultat 3 mot 2"),
++            ]),
++            (Lang::It, [
++                ("3/4 ora", "tre quarti d'ora"),
++                ("1/2 litro", "mezzo litro"),
++                ("rapporto 4:1", "rapporto 4 a 1"),
++                ("risultato 3:2", "risultato 3 a 2"),
++            ]),
++            (Lang::Nl, [
++                ("3/4 uur", "drie kwartier"),
++                ("1/2 liter", "een halve liter"),
++                ("verhouding 4:1", "verhouding 4 staat tot 1"),
++                ("uitslag 3:2", "uitslag 3 tegen 2"),
++            ]),
++            (Lang::Ja, [
++                ("3/4時間", "四分の三時間"),
++                ("1/2リットル", "二分の一リットル"),
++                ("比率 4:1", "比率 4対1"),
++                ("得点 3:2", "得点 3対2"),
++            ]),
++        ] {
++            for (text, reference) in examples {
++                let actual = normalize_text(text, lang, Rules::DEFAULT);
++                let want = normalize_text(reference, lang, Rules::DEFAULT);
++                if actual != want {
++                    failures.push(format!("{text}: {actual} != {want}"));
++                }
++            }
++        }
++        assert!(failures.is_empty(), "{}", failures.join("\n"));
++    }
++
++    #[test]
++    fn recording_separators_are_not_negative_signs() {
++        for (lang, name) in [(Lang::Ja, "録音"), (Lang::Ko, "녹음")] {
++            for id in ["21", "104", "042.wav", "17.mp3"] {
++                let norm = |s: &str| normalize_text(s, lang, Rules::DEFAULT);
++                assert_eq!(norm(&format!("{name}-{id}")), norm(&format!("{name} {id}")));
++            }
++        }
++    }
++
++    #[test]
++    fn only_recognized_contexts_change() {
++        for &lang in Lang::ALL {
++            for s in ["14:30", "1:15 min", "16:09", "12:34:56", "3/4/2026", "page 3/4",
++                      "-21", "A-21", "녹음--21", "録音-21.5", "https://a.org/3/4",
++                      "1/2\nlitre", "score\n3:2", "3/4. hour", "rapport 04:1",
++                      "1/20 litre", "0.3/4 litre", "aufnahme@example.org"] {
++                assert_eq!(super::rewrite(s, lang), s, "{lang:?}: {s}");
++            }
++        }
++        for (l, s) in [(Lang::Fr, "score 4:1"), (Lang::En, "1/2 hour"), (Lang::Ko, "녹음-21")] {
++            assert_eq!(normalize_text(s, l, Rules::NONE), s);
++        }
++        assert_eq!(super::rewrite("Le score est de 3:2.", Lang::Fr), "Le score est de 3 à 2.");
++        assert_eq!(super::rewrite("Een verhouding van 3:2.", Lang::Nl), "Een verhouding van 3 staat tot 2.");
++        assert_eq!(super::rewrite("1/4 litro, 3/4 litro.", Lang::Es), "un cuarto de litro, tres cuartos de litro.");
++    }
++}
+diff --git a/ptts/src/preprocess/german_reading.rs b/ptts/src/preprocess/german_reading.rs
+new file mode 100644
+--- /dev/null
++++ b/ptts/src/preprocess/german_reading.rs
+@@ -0,0 +1,310 @@
++//! German number contexts that otherwise leave an ambiguous prompt for the voice.
++use std::borrow::Cow;
++
++const SMALL: [&str; 20] = [
++    "null", "eins", "zwei", "drei", "vier", "fünf", "sechs", "sieben", "acht", "neun",
++    "zehn", "elf", "zwölf", "dreizehn", "vierzehn", "fünfzehn", "sechzehn", "siebzehn",
++    "achtzehn", "neunzehn",
++];
++const TENS: [&str; 10] = [
++    "", "", "zwanzig", "dreißig", "vierzig", "fünfzig", "sechzig", "siebzig", "achtzig", "neunzig",
++];
++
++fn stem(n: usize) -> &'static str {
++    if n == 1 { "ein" } else { SMALL[n] }
++}
++
++fn cardinal(n: usize) -> String {
++    match n {
++        0..20 => SMALL[n].into(),
++        20..100 if n % 10 == 0 => TENS[n / 10].into(),
++        20..100 => format!("{}und{}", stem(n % 10), TENS[n / 10]),
++        _ => {
++            let (scale, word) = if n < 1000 { (100, "hundert") } else { (1000, "tausend") };
++            let mut out = format!("{}{word}", stem(n / scale));
++            if n % scale != 0 {
++                out.push_str(&cardinal(n % scale));
++            }
++            out
++        }
++    }
++}
++
++fn number(raw: &str, width: usize) -> Option<usize> {
++    if raw.len() > width || !raw.bytes().all(|b| b.is_ascii_digit()) {
++        return None;
++    }
++    raw.parse().ok()
++}
++
++fn label(word: &str) -> bool {
++    matches!(word, "take" | "aufnahme" | "track" | "datei" | "studio" | "nummer")
++}
++
++fn recording(body: &str, previous: &str, before: &str) -> Option<String> {
++    let start = body.find(|c: char| c.is_ascii_digit())?;
++    let (prefix, rest) = body.split_at(start);
++    // A recording may contain a session index before its take number.
++    if let Some((session, tail)) = rest.split_once('-')
++        && tail.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("take-"))
++        && let Some(title) = prefix.strip_suffix('-')
++        && title.split('-').all(|s| !s.is_empty() && s.chars().all(char::is_alphabetic))
++        && let Some(index) = number(session, 2)
++        && !session.starts_with('0')
++        && tail[5..].starts_with(|c: char| c.is_ascii_digit())
++    {
++        let take = recording(tail, "", "")?;
++        return Some(format!("{} {} {take}", title.replace('-', " "), cardinal(index)));
++    }
++    if prefix.is_empty() {
++        let separated = matches!(previous, "bindestrich" | "unterstrich") && label(before);
++        let compound = previous.split('-').all(|s| !s.is_empty() && s.chars().all(char::is_alphabetic))
++            && label(previous.rsplit('-').next()?);
++        if !compound && !separated && !(previous == "ist" && before == "nummer") {
++            return None;
++        }
++    } else {
++        let title = prefix.strip_suffix(['-', '_']).unwrap_or(prefix);
++        if !title.split('-').all(|part| !part.is_empty() && part.chars().all(char::is_alphabetic))
++            || !label(&title.rsplit('-').next()?.to_lowercase())
++        {
++            return None;
++        }
++    }
++    let tail = rest.trim_start_matches(|c: char| c.is_ascii_digit());
++    let digits = &rest[..rest.len() - tail.len()];
++    let value = number(digits, 4)?;
++    let suffix = match tail.to_ascii_lowercase().as_str() {
++        "" => String::new(),
++        ".wav" => " Punkt W A V".into(),
++        ".mp3" => " Punkt M P drei".into(),
++        _ if tail.starts_with('-') && tail.len() > 1 && tail[1..].chars().all(char::is_alphabetic) => {
++            format!(" {}", &tail[1..])
++        }
++        _ => return None,
++    };
++    let spoken = if digits.len() > 1 && digits.starts_with('0') {
++        digits.bytes().map(|b| SMALL[(b - b'0') as usize]).collect::<Vec<_>>().join(" ")
++    } else {
++        cardinal(value)
++    };
++    let title = prefix.trim_end_matches(['-', '_']).replace('-', " ");
++    let join = if prefix.is_empty() { "" } else if prefix.ends_with('_') { " Unterstrich " } else { " " };
++    Some(format!("{title}{join}{spoken}{suffix}"))
++}
++
++fn dotted(body: &str, previous: &str) -> Option<String> {
++    let fields = body.split('.').count();
++    let max = match fields {
++        4 => 255,
++        2 | 3 if matches!(previous, "macos" | "ios" | "usb") => 999,
++        _ => return None,
++    };
++    let mut parts = Vec::with_capacity(fields);
++    for field in body.split('.') {
++        let n = number(field, 3)?;
++        if n > max || (field.len() > 1 && field.starts_with('0')) {
++            return None;
++        }
++        parts.push(cardinal(n));
++    }
++    Some(parts.join(" Punkt "))
++}
++
++fn colon(body: &str, previous: &str, before: &str, next: &str) -> Option<(String, bool)> {
++    let (left, right) = body.split_once(':')?;
++    let a = number(left, 2)?;
++    let b = number(right, 2)?;
++    if next == "uhr" || previous == "um" {
++        return None;
++    }
++    if next == "minuten" && right.len() == 2 && b < 60 {
++        let minutes = if a == 1 { "eine Minute".into() } else { format!("{} Minuten", cardinal(a)) };
++        let seconds = if b == 1 { "eine Sekunde".into() } else { format!("{} Sekunden", cardinal(b)) };
++        let duration = match (a, b) {
++            (_, 0) => minutes,
++            (0, _) => seconds,
++            _ => format!("{minutes} und {seconds}"),
++        };
++        return Some((duration, true));
++    }
++    // A two-digit field is normally a clock. Require an explicit score or ratio cue.
++    let cue = |word: &str| matches!(word, "ergebnis" | "spielstand" | "verhältnis" | "seitenverhältnis" | "kompressionsrate");
++    if right.len() == 1 || cue(previous) || cue(before) {
++        return Some((format!("{} zu {}", cardinal(a), cardinal(b)), false));
++    }
++    None
++}
++
++fn fraction(body: &str, next: &str) -> Option<String> {
++    let (numerator, denominator) = body.split_once('/')?;
++    let beat = denominator.strip_suffix("-Takt");
++    let a = number(numerator, 2)?;
++    let b = number(beat.unwrap_or(denominator), 2)?;
++    if beat.is_some() && matches!(b, 2 | 4 | 8 | 16) {
++        let unit = match b { 2 => "Halbe", 4 => "Viertel", 8 => "Achtel", _ => "Sechzehntel" };
++        return Some(format!("{} {unit} Takt", cardinal(a)));
++    }
++    if a == 0 || a >= b || numerator.starts_with('0') || denominator.starts_with('0') {
++        return None;
++    }
++    if (a, b) == (1, 2) {
++        return Some(match next {
++            "liter" | "meter" => "ein halber",
++            "stunde" | "minute" | "sekunde" => "eine halbe",
++            _ => "ein Halb",
++        }.into());
++    }
++    let unit = match b { 3 => "Drittel", 4 => "Viertel", 8 => "Achtel", _ => return None };
++    Some(format!("{} {unit}", stem(a)))
++}
++
++fn parts(word: &str) -> (&str, &str) {
++    let body = word.trim_end_matches(['.', ',', '!', '?', ';', ':']);
++    (body, &word[body.len()..])
++}
++
++pub(super) fn rewrite(input: &str) -> Cow<'_, str> {
++    if !input.bytes().any(|b| b.is_ascii_digit()) {
++        return Cow::Borrowed(input);
++    }
++    let mut words = input.split_whitespace().peekable();
++    let mut out = String::new();
++    let mut copied = 0;
++    let (mut before, mut previous) = (String::new(), String::new());
++    while let Some(word) = words.next() {
++        let (body, mut end) = parts(word);
++        let mut last = word;
++        let (next, punctuation) = parts(words.peek().copied().unwrap_or(""));
++        let next = next.to_lowercase();
++        let not_fraction = matches!(previous.as_str(), "am" | "seite" | "seiten" | "datum" | "blatt");
++        let reading = if body.contains(':') {
++            colon(body, &previous, &before, if end.is_empty() { &next } else { "" })
++        } else if body.starts_with(|c: char| c.is_ascii_digit()) && body.contains('.') {
++            dotted(body, &previous).map(|s| (s, false))
++        } else if body.contains('/') && !not_fraction {
++            fraction(body, &next).map(|s| (s, false))
++        } else if next == "schrägstrich" && punctuation.is_empty() && end.is_empty()
++            && !not_fraction && number(body, 2).is_some()
++        {
++            // A spoken separator alone can be a literal dictation. Require a unit or metre.
++            let mut rest = words.clone();
++            rest.next();
++            let right = rest.next().unwrap_or("");
++            let (den, suffix) = parts(right);
++            let unit = parts(rest.clone().next().unwrap_or("")).0.to_lowercase();
++            let measure = suffix.is_empty() && matches!(unit.as_str(),
++                "stunde" | "minute" | "sekunde" | "liter" | "meter" | "der" | "des");
++            if measure || den.ends_with("-Takt") {
++                fraction(&format!("{body}/{den}"), &unit).map(|s| {
++                    words = rest;
++                    last = right;
++                    end = suffix;
++                    (s, false)
++                })
++            } else {
++                None
++            }
++        } else {
++            recording(body, &previous, &before).map(|s| (s, false))
++        };
++        if let Some((spoken, consume)) = reading {
++            let start = word.as_ptr() as usize - input.as_ptr() as usize;
++            out.push_str(&input[copied..start]);
++            out.push_str(&spoken);
++            out.push_str(end);
++            copied = last.as_ptr() as usize - input.as_ptr() as usize + last.len();
++            if consume && let Some(unit) = words.next() {
++                out.push_str(punctuation);
++                copied = unit.as_ptr() as usize - input.as_ptr() as usize + unit.len();
++            }
++        }
++        before = previous;
++        previous = body.to_lowercase();
++    }
++    if copied == 0 {
++        return Cow::Borrowed(input);
++    }
++    out.push_str(&input[copied..]);
++    Cow::Owned(out)
++}
++
++#[cfg(test)]
++mod german_regression {
++    use crate::preprocess::{normalize_text, Lang, Rules};
++    fn de(input: &str) -> String {normalize_text(input, Lang::De, Rules::DEFAULT)}
++    #[test]
++    fn recording_labels() {
++        for (text, want) in [
++            ("Studio-Warme-Stimme-Take-21", "Studio Warme Stimme Take einundzwanzig"),
++            ("Studio-Warme-Stimme-Take-104", "Studio Warme Stimme Take einhundertvier"),
++            ("Aufnahme-42", "Aufnahme zweiundvierzig"),
++            ("Aufnahme-42-final", "Aufnahme zweiundvierzig final"),
++            ("Aufnahme42", "Aufnahme zweiundvierzig"),
++            ("Take_42", "Take Unterstrich zweiundvierzig"),
++            ("Track-86", "Track sechsundachtzig"),
++            ("Nummer 73 wurde gespeichert.", "Nummer dreiundsiebzig wurde gespeichert."),
++            ("Ich öffne die Aufnahme 42.", "Ich öffne die Aufnahme zweiundvierzig."),
++            ("Die richtige Nummer ist 460.", "Die richtige Nummer ist vierhundertsechzig."),
++            ("Take-015", "Take null eins fünf"),
++            ("Datei-2026", "Datei zweitausendsechsundzwanzig"),
++            ("Studio-Warme-Stimme-Take-042.wav","Studio Warme Stimme Take null vier zwei Punkt W A V"),
++            ("Take-17.mp3","Take siebzehn Punkt M P drei"),
++            ("Studio-Warm-1-Take-024.wav","Studio Warm eins Take null zwei vier Punkt W A V"),
++            ("Studio-Warm-2-Take-17.mp3","Studio Warm zwei Take siebzehn Punkt M P drei"),
++            ("Studio-Warme-Stimme-Take 24", "Studio-Warme-Stimme-Take vierundzwanzig"),
++            ("Aufnahme Bindestrich 42","Aufnahme Bindestrich zweiundvierzig"),
++        ] {assert_eq!(de(text),want,"{text}");}
++    }
++    #[test]
++    fn ratios_scores_and_elapsed_minutes() {
++        for (text, want) in [
++            ("Die Kompressionsrate beträgt 4:1.", "Die Kompressionsrate beträgt vier zu eins."),
++            ("Die Mannschaft gewann mit 3:2.", "Die Mannschaft gewann mit drei zu zwei."),
++            ("Das Seitenverhältnis beträgt 16:9.", "Das Seitenverhältnis beträgt sechzehn zu neun."),
++            ("Das dauert 1:15 Minuten.", "Das dauert eine Minute und fünfzehn Sekunden."),
++            ("2:01 Minuten", "zwei Minuten und eine Sekunde"),
++            ("0:30 Minuten", "dreißig Sekunden"),
++            ("Ergebnis 12:10", "Ergebnis zwölf zu zehn"),
++        ] {assert_eq!(de(text),want,"{text}");}
++    }
++    #[test]
++    fn german_fractions() {
++        for (text,want) in [
++            ("1/2 Liter Milch", "ein halber Liter Milch"),
++            ("3/4 Stunde", "drei Viertel Stunde"),
++            ("2/3 der Teilnehmer", "zwei Drittel der Teilnehmer"),
++            ("Das Stück steht im 6/8-Takt.", "Das Stück steht im sechs Achtel Takt."),
++            ("1/2 Stunde", "eine halbe Stunde"),
++            ("3 Schrägstrich 4 Stunde.", "drei Viertel Stunde."),
++            ("Das Stück steht im 6 Schrägstrich 8-Takt.", "Das Stück steht im sechs Achtel Takt."),
++            ("3 Schrägstrich 4", "3 Schrägstrich 4"),
++            ("Seite 3/4", "Seite 3/4"),
++            ("am 1/2", "am 1/2"),
++        ] {assert_eq!(de(text),want,"{text}");}
++    }
++    #[test]
++    fn product_versions_and_addresses() {
++        for (text, want) in [
++            ("macOS 27.3.1", "macOS siebenundzwanzig Punkt drei Punkt eins"),
++            ("USB 3.2.", "USB drei Punkt zwei."),
++            ("192.168.178.1", "einhundertzweiundneunzig Punkt einhundertachtundsechzig Punkt einhundertachtundsiebzig Punkt eins"),
++            ("192.168.256.0", "192.168.256.0"),
++            ("27.3.1", "27.3.1"),
++        ] {assert_eq!(de(text), want, "{text}");}
++    }
++    #[test]
++    fn unchanged_contexts() {
++        for text in ["42", "14:30 Uhr", "07:05 Uhr", "02:35:17", "1:15", "3:2 Uhr", "4:01", "14:30", "1/2/2026", "27.12.2026", "Ich habe heute 42 Aufnahmen gemacht.", "Am 03.01.2027 beginnt der Kurs.", "Version 2.0.13", "Take-42:17", "Take-42,5", "AB-7319", "Aufnahme 4,50", "Take-42@example.org", "https://example.org/Take-42", "Titel-104", "Aufnahme -7"] {
++            let expected = match text {
++                "Aufnahme 4,50" => "Aufnahme 4 Komma 50",
++                "Take-42@example.org" => "Take Bindestrich 42 ät example Punkt org",
++                "https://example.org/Take-42" => "H-T-T-P-S Doppelpunkt Slash Slash example Punkt org Slash Take Bindestrich 4 2",
++                "Aufnahme -7" => "Aufnahme minus 7",
++                _ => text,
++            };
++            assert_eq!(de(text), expected, "{text}");
++        }
++        assert_eq!(normalize_text("Take-21",Lang::De,Rules::NONE),"Take-21");
++    }
++}

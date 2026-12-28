@@ -18,6 +18,10 @@ here. Gradium makes the speech models and decides what to add to them.
 
 ## Changelog
 
+### 2.0.19 (Windows) and 2.0.20 (Linux)
+
+German voices read take numbers and recording filenames more reliably. Common fractions before units, ratios and scores have clearer readings in more languages. Korean and Japanese voices no longer treat the hyphen in supported recording labels as a minus sign. Swedish technical names and sentence breaks around abbreviations and decimals have also improved.
+
 ### 2.0.18 (Windows) and 2.0.19 (Linux)
 
 - French voices now spell out list positions such as 11 sur 33 to help prevent skipped or repeated numbers.

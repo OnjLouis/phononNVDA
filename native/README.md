@@ -1,5 +1,17 @@
 # Native Runtime
 
+After the existing patches below and before compiling, apply the following
+from the xn-ptts source root. Use the Windows or Linux sentence patch, not both.
+
+1. Windows: `ptts-sentences-505-v050.patch`. Linux: `ptts-sentences-505.patch`.
+2. `ptts-standards-519-521.patch`.
+3. `ptts-multilingual-notation.patch`.
+
+The first two backport Gradium's xn-ptts changes #505, #519 and #521
+(MIT OR Apache-2.0). The third includes German recording labels, clocks,
+ratios and localized measures. Run the ptts library tests including sterling,
+German, sentence splitting and localized notation before packaging.
+
 ## Windows NVDA
 
 When assembling the exact 2.0.0 Windows release from this shared tree,
