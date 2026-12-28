@@ -498,6 +498,104 @@ class DriverTests(unittest.TestCase):
         self.assertEqual(notice.items[0]["index"], 2)
         self.assertEqual(len(done.items), 1)
 
+    def _select_polish_voice(self):
+        polish = Path(self.folder.name) / "models" / "pl"
+        (polish / "voices").mkdir(parents=True)
+        for name in ("voices/Karolina.safetensors", "config.json", "tokenizer.json", "model.safetensors"):
+            (polish / name).touch()
+        self.driver.refreshLanguagePacks()
+        self.driver.voice = "Karolina"
+
+    def test_polish_desktop_position_after_date(self):
+        self._select_polish_voice()
+        label = "Kopia dodatków 2026-11-14"
+        count = "trzy z sześćdziesiąt trzy"
+        for items in (
+            [label + "  ", "3 z 63  "],
+            [label + " 3 z 63"],
+            [label + ", 3 z 63"],
+            [label + ",", "3 z 63"],
+            [label, ",", "3 z 63"],
+            [label, "3", "z", "63"],
+            [label, "3\u00a0z\u00a063", "  "],
+        ):
+            with self.subTest(items=items):
+                FakeEngine.calls.clear()
+                notice.items.clear()
+                self.driver.speak([*items, commands.IndexCommand(8)])
+                wait_for(lambda: len(self.driver._player.callbacks) == 2)
+                self.driver._player.drain()
+                self.assertEqual(FakeEngine.calls, [(f"{label}, {count}", "Karolina", "pl")])
+                self.assertEqual([item["index"] for item in notice.items], [8])
+
+        FakeEngine.calls.clear()
+        notice.items.clear()
+        self.driver.speak([label, commands.IndexCommand(7), "3 z 63", commands.IndexCommand(8)])
+        wait_for(lambda: len(self.driver._player.callbacks) == 3)
+        self.driver._player.drain()
+        self.assertEqual(FakeEngine.calls, [(label, "Karolina", "pl"), (count, "Karolina", "pl")])
+        self.assertEqual([item["index"] for item in notice.items], [7, 8])
+
+    def test_polish_desktop_positions_are_separate_from_prose(self):
+        self._select_polish_voice()
+        for items, expected in (
+            (["Kosz  ", "31 z 63  "], "Kosz, trzydzieści jeden z-sześćdziesiąt trzy"),
+            (["Kosz  ", "3 z 63  "], "Kosz, trzy z sześćdziesiąt trzy"),
+            (["Kosz", "3 z 61"], "Kosz, trzy z sześćdziesiąt jeden"),
+            (["Kosz", "3 z 69"], "Kosz, trzy z sześćdziesiąt dziewięć"),
+            (["Kosz", "3 z 60"], "Kosz, trzy z-sześćdziesiąt"),
+            (["Kosz", "3 z 16"], "Kosz, trzy z-szesnaście"),
+            (["Komputer", "1 z 63"], "Komputer, jeden z-sześćdziesiąt trzy"),
+            (["Folder \U0001F600", "3 z 63"], "Folder szeroko uśmiechnięta twarz, trzy z sześćdziesiąt trzy"),
+            (["Phonon 2.0.17", "1 z 2"], "Phonon 2.0.17, jeden z dwa"),
+            (["Kosz", "23 z 63"], "Kosz, dwadzieścia trzy z-sześćdziesiąt trzy"),
+            (["3 z 63"], "trzy z-sześćdziesiąt trzy"),
+            (["Wybrano", "3 z 63"], "Wybrano trzy z sześćdziesięciu trzech"),
+            (["Kalkulator", "skrót", "40 z 63"], "Kalkulator skrót, czterdzieści z-sześćdziesiąt trzy"),
+            (["Folder 2", "12 z 63"], "Folder dwa, dwanaście z-sześćdziesiąt trzy"),
+            (["Windows 11  ", "skrót  ", "22 z 63  "], "Windows jedenaście skrót, dwadzieścia dwa z-sześćdziesiąt trzy"),
+            (["REAPER x64", "skrót", "3 z 63"], "REAPER iks sześćdziesiąt cztery skrót, trzy z sześćdziesiąt trzy"),
+            (["Program 2.0.16", "3 z 63"], "Program 2.0.16, trzy z sześćdziesiąt trzy"),
+            (["Przeczytałem", "2 z 3"], "Przeczytałem dwa z trzech"),
+            (["Kupiłem 2 z 6"], "Kupiłem 2 z 6"),
+            (["Kupiłem", "2 z 6."], "Kupiłem 2 z 6."),
+            (["Kosz", "7 z 6"], "Kosz 7 z 6"),
+            (["Kosz", "01 z 63"], "Kosz 01 z 63"),
+            (["Rok", "12 z 2026"], "Rok 12 z 2026"),
+            (["Pulpit", "lista", "z 63 elementami"], "Pulpit lista z sześćdziesięcioma trzema elementami"),
+            (["Kupiłem", "2 z 3", "produktów"], "Kupiłem 2 z 3 produktów"),
+            (["Wydano 2026-11-14 3 z 63."], "Wydano 2026-11-14 3 z 63."),
+            (["Kopia 2026-02-29 3 z 63"], "Kopia 2026-02-29 3 z 63"),
+            (["Kopia 2026-11-14 65 z 63"], "Kopia 2026-11-14 65 z 63"),
+            (["Kopia 2026-11-14 3 z 2026"], "Kopia 2026-11-14 3 z 2026"),
+            (["Kopia 2026-11-14", "3 z 63", "bajty"], "Kopia 2026-11-14 3 z 63 bajty"),
+            ([commands.LangChangeCommand(lang="en_GB"), "Copy 2026-11-14", "3 z 63"], "Copy 2026-11-14 3 z 63"),
+            ([commands.LangChangeCommand(lang="en_GB"), "Kosz", "31 z 63"], "Kosz 31 z 63"),
+        ):
+            with self.subTest(items=items):
+                FakeEngine.calls.clear()
+                notice.items.clear()
+                self.driver.speak([*items, commands.IndexCommand(17)])
+                wait_for(lambda: len(self.driver._player.callbacks) == 2)
+                self.driver._player.drain()
+                self.assertEqual(FakeEngine.calls, [(expected, "Karolina", "pl")])
+                self.assertEqual([item["index"] for item in notice.items], [17])
+
+        FakeEngine.calls.clear()
+        notice.items.clear()
+        self.driver.speak(["Folder 2", commands.IndexCommand(7), "12 z 63", commands.IndexCommand(8)])
+        wait_for(lambda: len(self.driver._player.callbacks) == 3)
+        self.driver._player.drain()
+        self.assertEqual([call[0] for call in FakeEngine.calls], ["Folder 2", "dwanaście z-sześćdziesiąt trzy"])
+        self.assertEqual([item["index"] for item in notice.items], [7, 8])
+
+    def test_polish_desktop_counter_does_not_change_other_voices(self):
+        self.driver.voice = "Freya"
+        self.driver.speak(["Folder 2", "12 z 63", commands.IndexCommand(2)])
+        wait_for(lambda: len(self.driver._player.callbacks) == 2)
+        self.driver._player.drain()
+        self.assertEqual([call[0] for call in FakeEngine.calls], ["Folder 2 12 z 63"])
+
     def test_portuguese_desktop_count_is_a_separate_request_before_the_index(self):
         self.driver.voice = "Rafaela"
         with patch.object(sys.modules["languageHandler"], "getLanguage", return_value="pt_PT", create=True), \

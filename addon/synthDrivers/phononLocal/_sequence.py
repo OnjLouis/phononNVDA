@@ -7,6 +7,7 @@ import unicodedata
 from speech.commands import BreakCommand, CharacterModeCommand, EndUtteranceCommand, IndexCommand, PitchCommand, LangChangeCommand
 from ._imports import is_imported
 from ._key_names import key_name
+from ._polish_numbers import dated_position, desktop_position
 from ._runtime import MAX_INPUT, language
 
 
@@ -360,10 +361,10 @@ def portuguese_position_prompt():
     return prompt
 
 
-def events(sequence, pitch, *, input_help=None, position=None):
+def events(sequence, pitch, *, input_help=None, position=None, voice_language=None):
     result, parts = [], []
     character_mode = False
-    portuguese = True
+    tag = None
 
     def flush():
         if character_mode and any(any(c in _ARABIC_MARKS for c in part) for part in parts):
@@ -371,6 +372,16 @@ def events(sequence, pitch, *, input_help=None, position=None):
             parts.clear()
             return
         text = " ".join(parts).strip()
+        if (voice_language == "pl" and tag in (None, "pl") and not character_mode
+                and not input_help and len(text) <= MAX_INPUT):
+            previous = ""
+            if len(result) >= 2 and result[-1][0] == "index" and result[-2][0] == "text":
+                previous = result[-2][1]
+            expanded = dated_position(text, previous)
+            if expanded is None and len(parts) > 1:
+                expanded = desktop_position(parts)
+            if expanded and len(expanded) <= MAX_INPUT:
+                text = expanded
         kind = "character" if character_mode and (_is_single_key(text) or isolated_arabic_prompt(text, "ar")) else "text"
         if input_help and text:
             if _is_single_key(text):
@@ -391,7 +402,7 @@ def events(sequence, pitch, *, input_help=None, position=None):
 
     for item in sequence:
         if isinstance(item, str):
-            count = position(item.strip()) if not character_mode and position is not None and portuguese else None
+            count = position(item.strip()) if not character_mode and position is not None and tag in (None, "pt") else None
             if character_mode:
                 for c in unicodedata.normalize("NFC", item):
                     if c.isspace():
@@ -425,7 +436,7 @@ def events(sequence, pitch, *, input_help=None, position=None):
             flush()
         elif isinstance(item, LangChangeCommand):
             flush()
-            portuguese = item.lang is None or language(item.lang) == "pt"
+            tag = None if item.lang is None else language(item.lang)
             result.append(("language", item.lang))
     flush()
     return result

@@ -117,6 +117,7 @@ _INTEGER = re.compile(r"(?:0|[1-9][0-9]{0,5})")
 _VALUE = re.compile(r"([-−]?)(0|[1-9][0-9]{0,5})([.,;:!?]?)")
 _POSITION = re.compile(r"(?<!\S)([1-9][0-9]{0,2})[ \t\u00a0]+[zZ][ \t\u00a0]+([1-9][0-9]{0,2})([.,;:!?]?\s*)\Z")
 _ARCHITECTURE = re.compile(r"[xX](64|86)([.,;:!?]?)")
+_LABEL_NUMBER = re.compile(r"(?<!\S)(?:x(?:64|86)|[1-9][0-9]{0,2})(?=(?:\s+skrót)?\Z)", re.IGNORECASE)
 _APPLICATION_CAPTION = re.compile(r"([ \t\u00a0]*[A-Z][A-Z0-9_-]+[ \t\u00a0]+)[xX](64|86)([ \t\u00a0]*)")
 _SELECTION = frozenset(("wybrali", "wybrano", "zaznaczono"))
 _PARTITIVE_AFTER = _SELECTION.union(("przeczytałem", "przeczytałam", "przeczytał", "przeczytała",
@@ -146,7 +147,7 @@ def _application_caption(text):
     return None
 
 
-def _position(text):
+def _position(text, *, after_label=False):
     # Match only a trailing position. Four digits after "z" could be a year.
     match = _POSITION.search(text)
     if not match:
@@ -170,7 +171,50 @@ def _position(text):
     count = _cardinal(total)
     # A synthesis-only hyphen keeps the short "z" audible before "sz".
     joiner = "z-" if count.startswith("sz") else "z "
+    # After a label the hyphen can add a syllable to 'trzy z-sześćdziesiąt ...'.
+    if after_label and index == 3 and 61 <= total <= 69:
+        joiner = "z "
     return f"{label}{_cardinal(index)} {joiner}{count}{match[3]}"
+
+
+def dated_position(text, previous=""):
+    # A label ending in an ISO date can arrive in the same string as the position.
+    if not text or not text[-1].isdigit() or ("-" not in text and "-" not in previous):
+        return None
+    match = _POSITION.search(text)
+    if not match:
+        return None
+    label = text[:match.start()].rstrip()
+    context = (label or previous).removesuffix(",").rstrip()
+    if not re.search(r"(?<!\S)[0-9]{4}-[0-9]{2}-[0-9]{2}\Z", context):
+        return None
+    try:
+        date.fromisoformat(context[-10:])
+    except ValueError:
+        return None
+    if label:
+        return desktop_position((context, match[0]))
+    # An intervening NVDA index means the label has already been queued.
+    spoken = _position(match[0], after_label=True)
+    return spoken if spoken != match[0] else None
+
+
+def desktop_position(parts):
+    # Check the separate position before joining the strings and losing that boundary.
+    counter = parts[-1].strip()
+    match = _POSITION.fullmatch(counter)
+    if not match or match[3]:
+        return None
+    spoken = _position(counter, after_label=True)
+    if spoken == counter:
+        return None
+    label = " ".join(part.strip() for part in parts[:-1] if part.strip())
+    if not label or label.rsplit(None, 1)[-1].casefold() in _PARTITIVE_AFTER:
+        return None
+    # Separate a number in the label from the position without rewriting version strings.
+    label = _LABEL_NUMBER.sub(lambda m: expand(m[0]), label)
+    separator = " " if label[-1] in _END else ", "
+    return label + separator + spoken
 
 
 def _list_count(n, before, prev, noun):

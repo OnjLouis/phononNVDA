@@ -413,8 +413,10 @@ class SynthDriver(BaseSynth):
             with self._lock:
                 if self._stopping.is_set():
                     return
-                position = portuguese_position_prompt() if WINDOWS and self._voice_language(self._voice) == "pt" else None
-                prepared = events(speechSequence, self._pitch, input_help=input_help, position=position)
+                voice_language = self._voice_language(self._voice)
+                position = portuguese_position_prompt() if WINDOWS and voice_language == "pt" else None
+                prepared = events(speechSequence, self._pitch, input_help=input_help, position=position,
+                                  voice_language=voice_language)
                 self._latest_job += 1
                 settings = (self._voice, self._rate, self._pitch, self._volume, self._rateBoost,
                             self._volumeBoost, self._pauseLength, self._voiceVariation, self._trebleByVoice,

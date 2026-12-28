@@ -34,7 +34,7 @@ def expand(text, language="ko"):
         if result and not result[-1][-1].isspace():
             result.append(" ")
         result.append(names[text[start:end]])
-        if end < len(text) and not text[end].isspace():
+        if end < len(text) and not text[end].isspace() and not (language == "pl" and text[end] == ","):
             result.append(" ")
         start = end
     return "".join(result)
