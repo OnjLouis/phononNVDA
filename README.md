@@ -18,6 +18,14 @@ here. Gradium makes the speech models and decides what to add to them.
 
 ## Changelog
 
+### 2.0.20 (Windows) and 2.0.21 (Linux)
+
+Full slash dates now use local month names or the usual spoken date form in all 15 languages. For ambiguous dates, US English reads month first and UK English reads day first. Polish scores and ratios use clearer number endings. Polish list positions are also clearer after desktop labels, including names ending in numbers or dates.
+
+Short calendar dates such as Mon 28 Dec are expanded in context. Portuguese voices read plain hundreds and thousands more reliably.
+
+Thanks to kazek5p-git for the Polish improvements.
+
 ### 2.0.19 (Windows) and 2.0.20 (Linux)
 
 German voices read take numbers and recording filenames more reliably. Common fractions before units, ratios and scores have clearer readings in more languages. Korean and Japanese voices no longer treat the hyphen in supported recording labels as a minus sign. Swedish technical names and sentence breaks around abbreviations and decimals have also improved.
@@ -36,7 +44,7 @@ German voices read take numbers and recording filenames more reliably. Common fr
 - All ten downloadable languages now read emoji names, including flags and joined emoji.
 - Improved Arabic letter names and vowel marks, and French number and date readings.
 
-[Download Phonon for LINDA](https://github.com/OnjLouis/phononNVDA/releases/download/linda-v2.0.19/phonon-linda-linux-x86_64-2.0.19.nvda-addon).
+[Download Phonon for LINDA](https://github.com/OnjLouis/phononNVDA/releases/download/linda-v2.0.21/phonon-linda-linux-x86_64-2.0.21.nvda-addon).
 
 ### 2.0.17 (Linux only)
 

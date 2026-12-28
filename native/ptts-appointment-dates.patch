@@ -1,0 +1,479 @@
+--- a/ptts/src/preprocess.rs
++++ b/ptts/src/preprocess.rs
+@@ -2616,3 +2616,3 @@
+             ("and/or, to/from, reality/the deity.", "and or, to from, reality the deity."),
+-            ("40 km/h, 5 mg/kg, c/o, 3/4, 05/04/2025", "40 km/h, 5 mg/kg, c/o, 3/4, 05/04/2025"),
++            ("40 km/h, 5 mg/kg, c/o, 3/4, 05/04/2025", "40 km/h, 5 mg/kg, c/o, 3/4, May fourth, twenty twenty-five"),
+             ("bǎohù zìjǐ in İstanbul, città", "baohù ziji in Istanbul, città"),
+--- a/ptts/src/preprocess/english_reading.rs
++++ b/ptts/src/preprocess/english_reading.rs
+@@ -211,2 +211,54 @@
+ 
++fn appointment(input: &str, british: bool) -> Option<(String, usize)> {
++    const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June",
++        "July", "August", "September", "October", "November", "December"];
++    const DAYS: [&str; 31] = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh",
++        "eighth", "ninth", "tenth", "eleventh", "twelfth", "thirteenth", "fourteenth", "fifteenth",
++        "sixteenth", "seventeenth", "eighteenth", "nineteenth", "twentieth", "twenty-first",
++        "twenty-second", "twenty-third", "twenty-fourth", "twenty-fifth", "twenty-sixth",
++        "twenty-seventh", "twenty-eighth", "twenty-ninth", "thirtieth", "thirty-first"];
++    let (day, month, year, length) = super::reading_notation::date_fields(input, british)?;
++    // Leave already supported full day-first dates to the upstream ordinal rule.
++    if day > 12 && input.starts_with(&day.to_string()) && input[..length].split('/').nth(2).is_some_and(|y| y.len() == 4) {
++        return None;
++    }
++    let month = MONTHS[month - 1];
++    let day = DAYS[day - 1];
++    let spoken_year = match year {
++        1900 => "nineteen hundred".into(),
++        1901..=1909 => format!("nineteen oh {}", cardinal_words((year % 10) as u64, british)),
++        2000..=2009 => cardinal_words(year as u64, british),
++        _ => format!("{} {}", cardinal_words((year / 100) as u64, british),
++                     cardinal_words((year % 100) as u64, british)),
++    };
++    let spoken = if british { format!("the {day} of {month} {spoken_year}") }
++                 else { format!("{month} {day}, {spoken_year}") };
++    Some((spoken, length))
++}
++
++#[test]
++fn appointment_dates() {
++    for (text, british, expected) in [
++        ("2/18/27", false, "February eighteenth, twenty twenty-seven"),
++        ("Appointment: 02/18/2027.", false, "Appointment: February eighteenth, twenty twenty-seven."),
++        ("2 slash 18 slash 27", false, "February eighteenth, twenty twenty-seven"),
++        ("2 / 18 / 27", false, "February eighteenth, twenty twenty-seven"),
++        ("03/04/2027", false, "March fourth, twenty twenty-seven"),
++        ("03/04/2027", true, "the third of April twenty twenty-seven"),
++        ("18/2/27", true, "the eighteenth of February twenty twenty-seven"),
++        ("2/29/00", false, "February twenty-ninth, two thousand"),
++        ("12/31/99", false, "December thirty-first, nineteen ninety-nine"),
++        ("Date: 1/1/05", false, "Date: January first, two thousand five"),
++    ] {
++        assert_eq!(rewrite(text, true, true, british), expected);
++        assert_eq!(rewrite(text, false, true, british), text);
++    }
++    for text in ["2/29/27", "4/31/27", "13/32/27", "1/0/27", "00/12/27", "3/4",
++        "1/2/3", "2/18/27.txt", "https://example.org/2/18/27", "2/18/27/4", "2/18/27.2",
++        "2/18/270", "2/18/27a", "2/18/27-4"] {
++        assert_eq!(rewrite(text, true, true, false), text);
++    }
++    assert!(appointment("2/18/27 slash 2", false).is_none());
++}
++
+ pub(super) fn rewrite(input: &str, numbers: bool, words: bool, british: bool) -> Cow<'_, str> {
+@@ -234,4 +286,7 @@
+             let context = if numbers && body.starts_with(|c: char| c.is_ascii_digit()) {
+-                score_or_fraction(body, previous, before, following, british)
+-                    .map(|value| (value, 0))
++                let start = offset + token.len() - content.len();
++                appointment(&input[start..], british)
++                    .map(|(value, length)| (value, length.saturating_sub(body.len() + span.len() - token.len())))
++                    .or_else(|| score_or_fraction(body, previous, before, following, british)
++                        .map(|value| (value, 0)))
+                     .or_else(|| duration(body, next, british))
+--- a/ptts/src/preprocess/reading_notation.rs
++++ b/ptts/src/preprocess/reading_notation.rs
+@@ -1,6 +1,97 @@
+ //! Expand ambiguous notation only when the adjacent words identify its meaning.
+ use super::Lang;
+ use std::borrow::Cow;
++
++fn slash(rest: &str) -> Option<&str> {
++    let spaces = [' ', '\t', '\u{a0}'];
++    let body = rest.trim_start_matches(spaces);
++    let after = if let Some(after) = body.strip_prefix('/') {
++        after
++    } else if body.len() < rest.len() && body.get(..5)?.eq_ignore_ascii_case("slash")
++        && body[5..].starts_with(spaces) {
++        &body[5..]
++    } else {
++        return None;
++    };
++    Some(after.trim_start_matches(spaces))
++}
++
++pub(super) fn date_fields(input: &str, day_first: bool) -> Option<(usize, usize, usize, usize)> {
++    fn field(input: &str, max: usize) -> Option<(usize, usize, &str)> {
++        let mut value = 0;
++        let mut count = 0;
++        let mut bytes = 0;
++        for c in input.chars().take(max) {
++            let base = match c {
++                '0'..='9' => '0', '٠'..='٩' => '٠', '۰'..='۹' => '۰',
++                '०'..='९' => '०', '０'..='９' => '０', _ => break,
++            };
++            value = value * 10 + (c as usize - base as usize);
++            count += 1;
++            bytes += c.len_utf8();
++        }
++        (count > 0).then_some((value, count, &input[bytes..]))
++    }
++    let (first, width, rest) = field(input, 4)?;
++    let (middle, _, rest) = field(slash(rest)?, 2)?;
++    let (last, last_width, tail) = field(slash(rest)?, 4)?;
++    let (month, day, year, digits) = match width {
++        4 if last_width <= 2 => (middle, last, first, 4),
++        1 | 2 if first > 12 || (day_first && middle <= 12) => (middle, first, last, last_width),
++        1 | 2 => (first, middle, last, last_width),
++        _ => return None,
++    };
++    let suffix = tail.trim_start_matches(['.', ',', '،', '。', '、', ';', '!', '?', ')', ']', '"', '\u{201d}']);
++    if suffix.starts_with(|c: char| !c.is_whitespace()) || slash(tail).is_some() {
++        return None;
++    }
++    // Use a fixed century window for appointment years, independent of the device clock.
++    let year = match digits {
++        2 if year < 50 => 2000 + year,
++        2 => 1900 + year,
++        4 if (1900..=2099).contains(&year) => year,
++        _ => return None,
++    };
++    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
++    let limit = match month {
++        2 if !leap => 28,
++        2 => 29,
++        4 | 6 | 9 | 11 => 30,
++        1..=12 => 31,
++        _ => return None,
++    };
++    if day == 0 || day > limit {
++        return None;
++    }
++    Some((day, month, year, input.len() - tail.len()))
++}
++
++fn local_date(text: &str, lang: Lang) -> Option<(String, usize)> {
++    let (day, month, year, size) = date_fields(text, true)?;
++    // Canonical input lets the existing native rules handle inflected days and years.
++    let months = match lang {
++        Lang::Sv | Lang::No | Lang::Fr | Lang::Hi => return Some((format!("{day:02}/{month:02}/{year}"), size)),
++        Lang::Ja => return Some((format!("{year}年{month}月{day}日"), size)),
++        Lang::Ko => return Some((format!("{year}년 {month}월 {day}일"), size)),
++        Lang::De => "Januar Februar März April Mai Juni Juli August September Oktober November Dezember",
++        Lang::Es => "enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre",
++        Lang::Pt => "janeiro fevereiro março abril maio junho julho agosto setembro outubro novembro dezembro",
++        Lang::It => "gennaio febbraio marzo aprile maggio giugno luglio agosto settembre ottobre novembre dicembre",
++        Lang::Nl => "januari februari maart april mei juni juli augustus september oktober november december",
++        Lang::Pl => "stycznia lutego marca kwietnia maja czerwca lipca sierpnia września października listopada grudnia",
++        Lang::Fi => "tammikuuta helmikuuta maaliskuuta huhtikuuta toukokuuta kesäkuuta heinäkuuta elokuuta syyskuuta lokakuuta marraskuuta joulukuuta",
++        Lang::Ar => "يناير فبراير مارس أبريل مايو يونيو يوليو أغسطس سبتمبر أكتوبر نوفمبر ديسمبر",
++        _ => return None,
++    };
++    let name = months.split_whitespace().nth(month - 1)?;
++    let speech = match lang {
++        Lang::Es | Lang::Pt => format!("{day} de {name} de {year}"),
++        Lang::It if day == 1 => format!("primo {name} {year}"),
++        Lang::De | Lang::Fi => format!("{day}. {name} {year}"),
++        _ => format!("{day} {name} {year}"),
++    };
++    Some((speech, size))
++}
+ 
+ fn fraction(lang: Lang, value: &str, unit: &str) -> Option<String> {
+     let index = match value {
+@@ -166,10 +257,176 @@
+     }
+ }
+ 
++// Expand only plain counts. Leave structured values to the unit, money and time rules.
++fn portuguese_cardinal(n: usize, feminine: bool) -> String {
++    let say = |value| portuguese_cardinal(value, feminine);
++    match n {
++        1 if feminine => "uma".into(),
++        2 if feminine => "duas".into(),
++        0..=19 => ["zero","um","dois","três","quatro","cinco","seis","sete","oito","nove",
++            "dez","onze","doze","treze","quatorze","quinze","dezesseis","dezessete","dezoito","dezenove"][n].into(),
++        20..=99 => {
++            let tens = ["vinte","trinta","quarenta","cinquenta","sessenta","setenta","oitenta","noventa"][n / 10 - 2];
++            if n % 10 == 0 { tens.into() } else { format!("{tens} e {}", say(n % 10)) }
++        }
++        100 => "cem".into(),
++        101..=999 => {
++            let mut head = ["cento","duzentos","trezentos","quatrocentos","quinhentos","seiscentos",
++                "setecentos","oitocentos","novecentos"][n / 100 - 1].to_owned();
++            if feminine && n >= 200 { head = head.replace("tos", "tas"); }
++            if n % 100 == 0 { head } else { format!("{head} e {}", say(n % 100)) }
++        }
++        _ => {
++            let head = if n < 2000 { "mil".into() } else { format!("{} mil", say(n / 1000)) };
++            let rest = n % 1000;
++            if rest == 0 { return head; }
++            let join = if rest < 100 || rest % 100 == 0 { " e " } else { " " };
++            format!("{head}{join}{}", say(rest))
++        }
++    }
++}
++
++fn portuguese_count(body: &str, prev: &str, next: &str) -> Option<String> {
++    if !(3..=6).contains(&body.len()) || body.starts_with('0') || !body.bytes().all(|b| b.is_ascii_digit()) {
++        return None;
++    }
++    let structured = |word: &str| word.starts_with(|c: char| c.is_numeric())
++        || matches!(word, "/" | ":" | "-" | "+" | "€" | "$" | "R$" | "£" | "%");
++    if structured(prev) || structured(next) || matches!(next, "km" | "kg" | "m" | "mm" | "cm" | "mg" | "g" | "ml" | "GB" | "MB" | "Hz" | "km/h") {
++        return None;
++    }
++    let feminine = matches!(next.to_lowercase().as_str(), "mensagens" | "pessoas" | "páginas" | "notificações"
++        | "horas" | "vezes" | "palavras" | "linhas" | "fotos" | "pastas" | "chamadas" | "faixas");
++    Some(portuguese_cardinal(body.parse().ok()?, feminine))
++}
++
++// A weekday is often a word or a name in its own right. Only expand it in
++// front of a date, never on its own or across a line break.
++fn short_date(input: &str, lang: Lang) -> Option<(String, usize)> {
++    fn valid(day: usize, month: usize) -> bool {
++        day > 0 && day <= match month { 2 => 29, 4 | 6 | 9 | 11 => 30, 1..=12 => 31, _ => 0 }
++    }
++    if lang == Lang::Ko {
++        let mut fields = input.split_whitespace();
++        let month = fields.next()?;
++        let day = fields.next()?;
++        let (n, attached) = day.split_once(['일', '.'])?;
++        let m = month.strip_suffix(['월', '.'])?;
++        if n.len() > 2 || m.len() > 2 || !valid(n.parse().ok()?, m.parse().ok()?) { return None; }
++        let tail = if attached.is_empty() { fields.next()? } else { attached };
++        let (open, close) = if tail.starts_with('（') { ('（', '）') } else { ('(', ')') };
++        let code = tail.strip_prefix(open)?;
++        let weekday = code.chars().next()?;
++        if !"월화수목금토일".contains(weekday) || !code[weekday.len_utf8()..].starts_with(close) { return None; }
++        let size = tail.as_ptr() as usize - input.as_ptr() as usize
++            + open.len_utf8() + weekday.len_utf8() + close.len_utf8();
++        let after = input.get(size..)?;
++        if input[..size].contains(['\n', '\r']) || after.starts_with(char::is_alphanumeric) { return None; }
++        return Some((format!("{m}월 {n}일 {weekday}요일"), size));
++    }
++    let (days, months) = match lang {
++        Lang::En => ("Mon:Monday Tue|Tues:Tuesday Wed:Wednesday Thu|Thur|Thurs:Thursday Fri:Friday Sat:Saturday Sun:Sunday",
++                     "Jan:January Feb:February Mar:March Apr:April May:May Jun:June Jul:July Aug:August Sep|Sept:September Oct:October Nov:November Dec:December"),
++        Lang::Fr => ("lun:lundi mar:mardi mer:mercredi jeu:jeudi ven:vendredi sam:samedi dim:dimanche",
++                     "janv:janvier févr|fév:février mars:mars avr:avril mai:mai juin:juin juil|juill:juillet août:août sept:septembre oct:octobre nov:novembre déc:décembre"),
++        Lang::De => ("Mo:Montag Di:Dienstag Mi:Mittwoch Do:Donnerstag Fr:Freitag Sa:Samstag So:Sonntag",
++                     "Jan:Januar Feb:Februar Mär|Mrz:März Apr:April Mai:Mai Jun:Juni Jul:Juli Aug:August Sep|Sept:September Okt:Oktober Nov:November Dez:Dezember"),
++        Lang::Es => ("lun:lunes mar:martes mié:miércoles jue:jueves vie:viernes sáb:sábado dom:domingo",
++                     "ene:enero feb:febrero mar:marzo abr:abril may:mayo jun:junio jul:julio ago:agosto sep|sept:septiembre oct:octubre nov:noviembre dic:diciembre"),
++        Lang::Pt => ("seg:segunda-feira ter:terça-feira qua:quarta-feira qui:quinta-feira sex:sexta-feira sáb:sábado dom:domingo",
++                     "jan:janeiro fev:fevereiro mar:março abr:abril mai:maio jun:junho jul:julho ago:agosto set:setembro out:outubro nov:novembro dez:dezembro"),
++        Lang::It => ("lun:lunedì mar:martedì mer:mercoledì gio:giovedì ven:venerdì sab:sabato dom:domenica",
++                     "gen:gennaio feb:febbraio mar:marzo apr:aprile mag:maggio giu:giugno lug:luglio ago:agosto set:settembre ott:ottobre nov:novembre dic:dicembre"),
++        Lang::Nl => ("ma:maandag di:dinsdag wo:woensdag do:donderdag vr:vrijdag za:zaterdag zo:zondag",
++                     "jan:januari feb:februari mrt:maart apr:april mei:mei jun:juni jul:juli aug:augustus sep:september okt:oktober nov:november dec:december"),
++        Lang::Sv => ("mån:måndag tis:tisdag ons:onsdag tor|tors:torsdag fre:fredag lör:lördag sön:söndag",
++                     "jan:januari feb:februari mar:mars apr:april maj:maj jun:juni jul:juli aug:augusti sep:september okt:oktober nov:november dec:december"),
++        Lang::No => ("man:mandag tir:tirsdag ons:onsdag tor:torsdag fre:fredag lør:lørdag søn:søndag",
++                     "jan:januar feb:februar mar:mars apr:april mai:mai jun:juni jul:juli aug:august sep:september okt:oktober nov:november des:desember"),
++        Lang::Fi => ("ma:maanantai ti:tiistai ke:keskiviikko to:torstai pe:perjantai la:lauantai su:sunnuntai",
++                     "tammik:tammikuuta helmik:helmikuuta maalisk:maaliskuuta huhtik:huhtikuuta toukok:toukokuuta kesäk:kesäkuuta heinäk:heinäkuuta elok:elokuuta syysk:syyskuuta lokak:lokakuuta marrask:marraskuuta jouluk:joulukuuta"),
++        Lang::Pl => ("pon:poniedziałek wt:wtorek śr:środa czw:czwartek pt:piątek sob:sobota niedz|nd:niedziela",
++                     "sty:stycznia lut:lutego mar:marca kwi:kwietnia maj:maja cze:czerwca lip:lipca sie:sierpnia wrz:września paź:października lis:listopada gru:grudnia"),
++        Lang::Hi => ("सोम:सोमवार मंगल:मंगलवार बुध:बुधवार गुरु:गुरुवार शुक्र:शुक्रवार शनि:शनिवार रवि:रविवार",
++                     "जन:जनवरी फ़र:फ़रवरी मार्च:मार्च अप्रै:अप्रैल मई:मई जून:जून जुल:जुलाई अग:अगस्त सित:सितंबर अक्टू:अक्टूबर नव:नवंबर दिस:दिसंबर"),
++        // Japanese and Korean months are numeric. Arabic uses full names.
++        _ => return None,
++    };
++    fn lookup(table: &'static str, key: &str) -> Option<(usize, &'static str)> {
++        let lower = key.to_lowercase();
++        table.split_whitespace().enumerate().find_map(|(i, entry)| {
++            let (keys, full) = entry.split_once(':')?;
++            (keys.split('|').any(|k| k.eq_ignore_ascii_case(&lower)) || full.eq_ignore_ascii_case(&lower))
++                .then_some((i + 1, full))
++        })
++    }
++    let mut parts = input.split_whitespace();
++    let a = parts.next()?;
++    let b = parts.next()?;
++    if a.len() > 40 || b.len() > 40 { return None; }
++    let end = |s: &str| s.as_ptr() as usize - input.as_ptr() as usize + s.len();
++    let key = |s: &str| s.trim_end_matches(['.', ',', '॰']).len();
++    let weekday = if a.starts_with(|c: char| c.is_numeric()) { None } else { lookup(days, &a[..key(a)]) };
++    if let Some((_, name)) = weekday {
++        if lang == Lang::Fi && b.ends_with('.') && !input[..end(b)].contains(['\r','\n']) {
++            if let Some((day, month)) = b[..b.len()-1].split_once('.') {
++                let (d, m) = (day.parse::<usize>().ok()?, month.parse::<usize>().ok()?);
++                if valid(d, m) {
++                    let full = months.split_whitespace().nth(m - 1)?.split_once(':')?.1;
++                    return Some((format!("{name} {d}. {full}"), end(b)));
++                }
++            }
++        }
++        let tail = &input[end(b) - b.len()..];
++        if !input[..end(b)].contains(['\r','\n']) && date_fields(tail, true).is_some() {
++            return Some((name.into(), a.len()));
++        }
++    }
++    let c = parts.next();
++    let parse = |first: &str, second: &str| {
++        let left = &first[..key(first)];
++        let right = &second[..key(second)];
++        let day_first = left.starts_with(|x: char| x.is_ascii_digit());
++        let (number, month) = if day_first { (left, right) } else { (right, left) };
++        if number.len() > 2 || !number.bytes().all(|b| b.is_ascii_digit()) { return None; }
++        let day = number.parse::<usize>().ok()?;
++        let (idx, full) = lookup(months, month)?;
++        if !valid(day, idx) { return None; }
++        let dot = if day_first && matches!(lang, Lang::De | Lang::No | Lang::Fi) { "." } else { "" };
++        Some(if day_first { format!("{day}{dot} {full}") } else { format!("{full} {day}") })
++    };
++    let with_de = |day: &str, month: &str| {
++        let date = parse(day, month)?;
++        day.starts_with(|x: char| x.is_ascii_digit()).then(|| date.replacen(' ', " de ", 1))
++    };
++    let iberian = matches!(lang, Lang::Es | Lang::Pt);
++    let (spoken, last) = if iberian && b == "de" {
++        let month = c?;
++        (with_de(a, month)?, month)
++    } else if iberian && c == Some("de") && let Some((_, name)) = weekday {
++        let month = parts.next()?;
++        (format!("{name} {}", with_de(b, month)?), month)
++    } else if let (Some((_, name)), Some(c)) = (weekday, c)
++        && let Some(date) = parse(b, c) {
++        (format!("{name} {date}"), c)
++    } else {
++        (parse(a, b)?, b)
++    };
++    let followed_by_year = last.ends_with('.') && input[end(last)..].trim_start_matches(' ')
++        .get(..4).is_some_and(|y| y.bytes().all(|c| c.is_ascii_digit()));
++    let used = if followed_by_year { end(last) } else { end(last.trim_end_matches(['.', ','])) };
++    if input[..used].contains(['\r', '\n']) { return None; }
++    Some((spoken, used))
++}
++
+ pub(super) fn rewrite(input: &str, lang: Lang) -> Cow<'_, str> {
+     let check_labels = matches!(lang, Lang::Ko | Lang::Ja);
+-    let polish = lang == Lang::Pl && input.bytes().any(|c| c.is_ascii_digit());
+-    if lang == Lang::De || !(polish || input.contains(['/', ':']) || (check_labels && input.contains(['-', '‐', '‑']))) {
++    let digits = input.bytes().any(|c| c.is_ascii_digit());
++    let polish = lang == Lang::Pl && digits;
++    let counts = lang == Lang::Pt && digits;
++    let named = digits && input.contains(char::is_whitespace);
++    let calendar = lang != Lang::En && input.contains('/');
++    if (lang == Lang::De && !calendar && !named) || !(named || counts || polish || input.contains(['/', ':']) || (check_labels && input.contains(['-', '‐', '‑']))) {
+         return Cow::Borrowed(input);
+     }
+     let mut words = input.split_whitespace().peekable();
+@@ -187,9 +444,13 @@
+         let body = word.trim_end_matches(trim);
+         let mut last = word;
+         let mut suffix = &word[body.len()..];
+-        let reading = if polish && word.starts_with(|c: char| c.is_ascii_digit())
+-            && let Some((spoken, used)) = polish_score(history[2], &input[start..])
+-        {
++        let date = calendar.then(|| local_date(&input[start..], lang)).flatten();
++        let short = || (named && word.len() <= 40).then(|| short_date(&input[start..], lang)).flatten();
++        let span = date.or_else(short).or_else(|| {
++            (polish && word.starts_with(|c: char| c.is_ascii_digit()))
++                .then(|| polish_score(history[2], &input[start..])).flatten()
++        });
++        let reading = if let Some((spoken, used)) = span {
+             let end = start + used;
+             while let Some(part) = words.next_if(|s| offset(s) < end) {
+                 last = part;
+@@ -209,6 +470,9 @@
+                 suffix = &next[unit.len()..];
+                 words.next();
+             })
++        } else if counts {
++            let next = words.peek().copied().unwrap_or("").trim_end_matches(trim);
++            portuguese_count(body, history[2], next)
+         } else if check_labels {
+             recording(lang, body)
+         } else {
+@@ -338,6 +602,83 @@
+             }
+         }
+         assert!(failures.is_empty(), "{}", failures.join("\n"));
++    }
++
++    #[test]
++    fn portuguese_counts() {
++        for (text, expected) in [
++            ("201", "duzentos e um"), ("602", "seiscentos e dois"),
++            ("Tenho 201 mensagens.", "Tenho duzentas e uma mensagens."),
++            ("Ganhou 303 pontos e agora tem 1250.", "Ganhou trezentos e três pontos e agora tem mil duzentos e cinquenta."),
++            ("345", "trezentos e quarenta e cinco"), ("1005", "mil e cinco"),
++            ("1200", "mil e duzentos"), ("2 de 400", "2 de quatrocentos"),
++            ("3 de 600", "3 de seiscentos"), ("100", "cem"),
++        ] {
++            assert_eq!(normalize_text(text, Lang::Pt, Rules::DEFAULT), expected, "{text}");
++        }
++        for text in ["201,45", "v1.201", "ABC-201", "0201", "201/400", "201 €", "201 km", "1 234", "2 / 400", "201 555 0182"] {
++            assert_eq!(super::rewrite(text, Lang::Pt), text);
++        }
++    }
++
++    #[test]
++    fn abbreviated_dates() {
++        for (lang, input, expected) in [
++            (Lang::En, "Mon 28 Dec", "Monday 28 December"),
++            (Lang::En, "Mon., Dec. 28, 2026", "Monday December 28, 2026"),
++            (Lang::En, "Wed 7 Oct.", "Wednesday 7 October."),
++            (Lang::En, "Tue 2/18/27", "Tuesday 2/18/27"),
++            (Lang::Fr, "lun. 28 déc.", "lundi 28 décembre."),
++            (Lang::Fr, "lun. 28 décembre", "lundi 28 décembre"),
++            (Lang::De, "Mo. 28. Dez.", "Montag 28. Dezember."),
++            (Lang::Es, "lun 28 dic", "lunes 28 diciembre"),
++            (Lang::Es, "lun. 28 de dic.", "lunes 28 de diciembre."),
++            (Lang::Pt, "28 de dez.", "28 de dezembro."),
++            (Lang::Pt, "seg. 28 dez.", "segunda-feira 28 dezembro."),
++            (Lang::It, "lun 28 dic", "lunedì 28 dicembre"),
++            (Lang::Nl, "ma 28 dec", "maandag 28 december"),
++            (Lang::Sv, "mån 28 dec", "måndag 28 december"),
++            (Lang::No, "man. 28. des.", "mandag 28. desember."),
++            (Lang::Fi, "ma 28. jouluk.", "maanantai 28. joulukuuta."),
++            (Lang::Pl, "pon. 28 gru", "poniedziałek 28 grudnia"),
++            (Lang::Hi, "सोम 28 दिस॰", "सोमवार 28 दिसंबर"),
++            (Lang::Ja, "12月28日(月)", "12月28日(月)"),
++            (Lang::Ko, "12월 28일", "12월 28일"),
++            (Lang::Ko, "12월 28일 (월)", "12월 28일 월요일"),
++            (Lang::Ko, "12월 28일(월)", "12월 28일 월요일"),
++            (Lang::Ko, "12. 28. (월)", "12월 28일 월요일"),
++            (Lang::Ko, "수량 (월)", "수량 (월)"),
++            (Lang::Fi, "ma 28.12.", "maanantai 28. joulukuuta"),
++            (Lang::Sv, "tors 10 sep.", "torsdag 10 september."),
++            (Lang::Fr, "lun. 28 déc. 2026", "lundi 28 décembre 2026"),
++            (Lang::Ar, "الاثنين 28 ديسمبر", "الاثنين 28 ديسمبر"),
++        ] {
++            assert_eq!(super::rewrite(input, lang), expected, "{input}");
++        }
++        for input in ["May I?", "Dec", "Mon", "Sun Microsystems", "Dec 32", "31 Feb", "12.5", "x/28/Dec", "Mon\n28 Dec.txt", "May 2026", "30 min", "Jan 2.5"] {
++            assert_eq!(super::rewrite(input, Lang::En), input, "{input}");
++        }
++    }
++
++    #[test]
++    fn calendar_dates() {
++        for (lang, marker) in [
++            (Lang::Fr, "février"), (Lang::Es, "febrero"), (Lang::Pt, "fevereiro"),
++            (Lang::Ar, "فبراير"), (Lang::Hi, "फ़रवरी"), (Lang::De, "Februar"),
++            (Lang::It, "febbraio"), (Lang::Pl, "lutego"), (Lang::Nl, "februari"),
++            (Lang::Fi, "helmikuuta"), (Lang::No, "februar"), (Lang::Sv, "februari"),
++            (Lang::Ja, "月"), (Lang::Ko, "월"),
++        ] {
++            let read = |text| normalize_text(text, lang, Rules::DEFAULT);
++            let full = read("18/02/2027");
++            assert!(full.replace(' ', "").contains(marker), "{lang:?}: {full}");
++            for sample in ["18/2/27", "2/18/27", "2027/2/18", "18 / 02 / 2027"] {
++                assert_eq!(read(sample), full, "{lang:?} {sample}");
++            }
++            for text in ["3/4", "1/2/3", "18/02/27.txt", "id/18/2/27", "18/2/27/45", "31/04/2027"] {
++                assert_eq!(super::rewrite(text, lang), text);
++            }
++        }
+     }
+ 
+     #[test]
+@@ -377,7 +718,7 @@
+     #[test]
+     fn only_recognized_contexts_change() {
+         for &lang in Lang::ALL {
+-            for s in ["14:30", "1:15 min", "16:09", "12:34:56", "3/4/2026", "page 3/4",
++            for s in ["14:30", "1:15 min", "16:09", "12:34:56", "3/4/2026/data", "page 3/4",
+                       "-21", "A-21", "녹음--21", "録音-21.5", "https://a.org/3/4",
+                       "1/2\nlitre", "score\n3:2", "3/4. hour", "rapport 04:1",
+                       "1/20 litre", "0.3/4 litre", "aufnahme@example.org"] {
+--- a/ptts/src/preprocess/german_reading.rs
++++ b/ptts/src/preprocess/german_reading.rs
+@@ -299,2 +299,3 @@
+             let expected = match text {
++                "1/2/2026" => "1. Februar 2026",
+                 "Aufnahme 4,50" => "Aufnahme 4 Komma 50",

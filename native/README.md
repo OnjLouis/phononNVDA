@@ -175,3 +175,5 @@ The C handle is owned by one speech worker. It must not be freed from the UI
 thread or while generation is running. Cancellation stops NVDA playback and
 rejects stale callbacks immediately, then lets the native operation return
 before reusing or freeing the handle.
+
+Apply ptts-polish-scores.patch and then ptts-appointment-dates.patch after the multilingual notation patch.

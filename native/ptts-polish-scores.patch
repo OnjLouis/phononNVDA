@@ -1,0 +1,142 @@
+--- a/ptts/src/preprocess/reading_notation.rs
++++ b/ptts/src/preprocess/reading_notation.rs
+@@ -49,6 +49,61 @@
+     Some(forms[index].into())
+ }
+ 
++// Only an explicit score or ratio label disambiguates these from clocks and identifiers.
++fn polish_score(label: &str, input: &str) -> Option<(String, usize)> {
++    if !matches!(label.strip_suffix(':').unwrap_or(label).to_ascii_lowercase().as_str(),
++                 "wynik" | "stosunek" | "proporcja") {
++        return None;
++    }
++    let space = [' ', '\t', '\u{a0}'];
++    let rest = input.trim_start_matches(|c: char| c.is_ascii_digit());
++    let left = &input[..input.len() - rest.len()];
++    if left.is_empty() || left.len() > 3 || (left.len() > 1 && left.starts_with('0')) {
++        return None;
++    }
++    let separator = rest.trim_start_matches(space);
++    let right = if let Some(after) = separator.strip_prefix(':') {
++        after.trim_start_matches(space)
++    } else {
++        let after = separator.get(2..)?;
++        if separator.len() == rest.len() || !separator[..2].eq_ignore_ascii_case("do")
++            || !after.starts_with(space) {
++            return None;
++        }
++        after.trim_start_matches(space)
++    };
++    let b = right.as_bytes().first()?.checked_sub(b'0')? as usize;
++    let tail = right.get(1..)?;
++    if tail.trim_start_matches(['.', ',', ';', '!', '?']).chars().next().is_some_and(|c| !c.is_whitespace()) {
++        return None;
++    }
++    // The first operand is cardinal; the preposition "do" governs the genitive.
++    const GENITIVE: [&str; 10] = ["zera", "jednego", "dwóch", "trzech", "czterech",
++        "pięciu", "sześciu", "siedmiu", "ośmiu", "dziewięciu"];
++    let ending = GENITIVE.get(b)?;
++    let n = left.parse::<usize>().ok()?;
++    let small = ["zero", "jeden", "dwa", "trzy", "cztery", "pięć", "sześć", "siedem", "osiem",
++        "dziewięć", "dziesięć", "jedenaście", "dwanaście", "trzynaście", "czternaście",
++        "piętnaście", "szesnaście", "siedemnaście", "osiemnaście", "dziewiętnaście"];
++    let tens = ["", "", "dwadzieścia", "trzydzieści", "czterdzieści", "pięćdziesiąt",
++        "sześćdziesiąt", "siedemdziesiąt", "osiemdziesiąt", "dziewięćdziesiąt"];
++    let hundreds = ["", "sto", "dwieście", "trzysta", "czterysta", "pięćset", "sześćset",
++        "siedemset", "osiemset", "dziewięćset"];
++    let mut words = Vec::with_capacity(5);
++    if n >= 100 {
++        words.push(hundreds[n / 100]);
++    }
++    if n % 100 >= 20 {
++        words.push(tens[n / 10 % 10]);
++    }
++    let units = if n % 100 < 20 { n % 100 } else { n % 10 };
++    if units != 0 || n == 0 {
++        words.push(small[units]);
++    }
++    words.extend(["do", *ending]);
++    Some((words.join(" "), input.len() - tail.len()))
++}
++
+ fn ratio(lang: Lang, body: &str, cue: &str) -> Option<String> {
+     let (a, b) = body.split_once(':')?;
+     if a.is_empty() || a.len() > 3 || b.len() != 1 || (a.len() > 1 && a.starts_with('0'))
+@@ -67,7 +122,6 @@
+         (Lang::Ar, "نتيجة" | "النتيجة") => "مقابل",
+         (Lang::Hi, "स्कोर") => "बनाम",
+         (Lang::Ko, "비율" | "점수") => "대",
+-        (Lang::Pl, "proporcja" | "stosunek" | "wynik") => "do",
+         (Lang::Sv, "förhållande" | "bildförhållande") => "till",
+         (Lang::No, "forhold" | "sideforhold") => "til",
+         (Lang::No | Lang::Sv, "resultat") => "mot",
+@@ -114,7 +168,8 @@
+ 
+ pub(super) fn rewrite(input: &str, lang: Lang) -> Cow<'_, str> {
+     let check_labels = matches!(lang, Lang::Ko | Lang::Ja);
+-    if lang == Lang::De || !(input.contains(['/', ':']) || (check_labels && input.contains(['-', '‐', '‑']))) {
++    let polish = lang == Lang::Pl && input.bytes().any(|c| c.is_ascii_digit());
++    if lang == Lang::De || !(polish || input.contains(['/', ':']) || (check_labels && input.contains(['-', '‐', '‑']))) {
+         return Cow::Borrowed(input);
+     }
+     let mut words = input.split_whitespace().peekable();
+@@ -132,7 +187,16 @@
+         let body = word.trim_end_matches(trim);
+         let mut last = word;
+         let mut suffix = &word[body.len()..];
+-        let reading = if body.contains(':') {
++        let reading = if polish && word.starts_with(|c: char| c.is_ascii_digit())
++            && let Some((spoken, used)) = polish_score(history[2], &input[start..])
++        {
++            let end = start + used;
++            while let Some(part) = words.next_if(|s| offset(s) < end) {
++                last = part;
++            }
++            suffix = &input[end..offset(last) + last.len()];
++            Some(spoken)
++        } else if body.contains(':') {
+             let key = cue(lang, &history).trim_end_matches(':').to_lowercase();
+             ratio(lang, body, &key)
+         } else if matches!(body, "1/2" | "1/4" | "3/4") && suffix.is_empty()
+@@ -225,8 +289,8 @@
+             (Lang::Pl, [
+                 ("3/4 godziny", "trzy czwarte godziny"),
+                 ("1/2 litra", "pół litra"),
+-                ("proporcja 4:1", "proporcja 4 do 1"),
+-                ("wynik 3:2", "wynik 3 do 2"),
++                ("proporcja 4:1", "proporcja cztery do jednego"),
++                ("wynik 3:2", "wynik trzy do dwóch"),
+             ]),
+             (Lang::Sv, [
+                 ("3/4 timme", "tre fjärdedels timme"),
+@@ -274,6 +338,30 @@
+             }
+         }
+         assert!(failures.is_empty(), "{}", failures.join("\n"));
++    }
++
++    #[test]
++    fn polish_score_context() {
++        for (text, expected) in [
++            ("Stosunek 4:3, wynik 1:0.", "Stosunek cztery do trzech, wynik jeden do zera."),
++            ("Końcowy wynik 3 do 2!", "Końcowy wynik trzy do dwóch!"),
++            ("WYNIK:\u{a0} 0:0", "WYNIK:\u{a0} zero do zera"),
++            ("wynik 3 : 2", "wynik trzy do dwóch"),
++            ("O 13:15 padł wynik 2:1.", "O 13:15 padł wynik dwa do jednego."),
++            ("Wynik 101:9", "Wynik sto jeden do dziewięciu"),
++            ("Wynik 999:8", "Wynik dziewięćset dziewięćdziesiąt dziewięć do ośmiu"),
++        ] {
++            assert_eq!(super::rewrite(text, Lang::Pl), expected);
++            assert_eq!(normalize_text(text, Lang::Pl, Rules::DEFAULT),
++                       normalize_text(expected, Lang::Pl, Rules::DEFAULT));
++            assert_eq!(super::rewrite(text, Lang::En), text);
++        }
++        for text in ["3:2", "3 do 2", "Wynik 03:2", "Wynik 3:02", "Wynik 12:45", "wynik 1:2:3",
++                     "wynik 4:1,5", "wynik 3:2%", "wynik 3:2.txt", "wynik 3 do 20", "wynik 3 do 2,5",
++                     "wynik 1000:1", "wynik -3:2", "wynik\n3:2", "wynik 3\ndo 2", "wynik 3:2a",
++                     "mój-wynik 3:2", "https://example.org/wynik 3:2", "Wynik 3 z 63", "wynik 3:2/4"] {
++            assert_eq!(super::rewrite(text, Lang::Pl), text);
++        }
+     }
+ 
+     #[test]
