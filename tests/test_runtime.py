@@ -115,6 +115,24 @@ class RuntimeTests(unittest.TestCase):
                 self.engine.speak(source, "Freya", locale, threading.Event(), lambda *a: True)
                 self.assertEqual(native.call_args.args[1], source.encode("utf-8"))
 
+    def test_portuguese_file_suffix_without_dot(self):
+        for source, expected in (
+            ("t\u00e1ticas txt", "t\u00e1ticas t\u00ea xis t\u00ea"),
+            ("regras TXT", "regras t\u00ea xis t\u00ea"),
+            ("lista de compras txt  523 de 602", "lista de compras t\u00ea xis t\u00ea  523 de 602"),
+            ("foto jpg", "foto jota p\u00ea g\u00ea"),
+            ("leiame docx", "leiame d\u00ea \u00f3 c\u00ea xis"),
+            ("t\u00e1ticas.txt", "t\u00e1ticas.txt"),
+            ("txt em contexto", "txt em contexto"),
+            ("notas txt2", "notas txt2"),
+            ("m\u00fasica mp3", "m\u00fasica mp3"),
+        ):
+            for locale in ("pt", "pt_BR", "en"):
+                with self.subTest(locale=locale, source=source), \
+                     patch.object(self.engine._dll, "ptts_speak", wraps=self.engine._dll.ptts_speak) as native:
+                    self.engine.speak(source, "Rafaela", locale, threading.Event(), lambda *a: True)
+                    self.assertEqual(native.call_args.args[1], (source if locale == "en" else expected).encode("utf-8"))
+
     def test_portuguese_sentence_ending_digits_are_spoken_as_words(self):
         for source, expected in (
             ("Mentor virou 5.", "Mentor virou cinco."),

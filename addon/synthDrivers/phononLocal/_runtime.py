@@ -39,6 +39,11 @@ FRAME = C.CFUNCTYPE(C.c_bool, C.POINTER(C.c_float), C.c_size_t, C.c_void_p)
 ADAPTER = C.CFUNCTYPE(None, C.c_void_p, C.c_char_p, C.c_void_p)
 ADAPTER_ID_BYTES = 16
 _EMPTY_SPEECH = "nothing to synthesize: the text is empty"
+# At low punctuation levels a file extension can reach the driver without its dot.
+_PORTUGUESE_FILE_END = re.compile(
+    r"(?<!\S)(txt|docx|jpg)(?=[ \t]*(?:[.!?]?[ \t]*$)|[ \t]+[0-9]+[ \t]+de[ \t]+[0-9]+\b)",
+    re.IGNORECASE | re.ASCII,
+)
 _PORTUGUESE_SENTENCE_DIGIT = re.compile(
     r"\b[0-9]+[^\S\r\n]+(?i:de)[^\S\r\n]+[0-9]+\b"
     r"|(\A\s*|(?<!\S)[^\W\d_]+[^\S\r\n]+)([0-9])(?=\.(?:\s|$)|\s*$)"
@@ -153,6 +158,14 @@ def language(code):
     if value == "nb":
         value = "no"
     return value if value in LANGUAGES else "en"
+
+
+def _portuguese_file_prompt(text):
+    def letters(match):
+        return " ".join(key_name(char, "pt", None) for char in match[1].lower())
+
+    spoken = _PORTUGUESE_FILE_END.sub(letters, text)
+    return spoken if len(spoken) <= MAX_INPUT else text
 
 
 def _portuguese_number_prompt(text):
@@ -501,6 +514,7 @@ class Engine:
         if WINDOWS or code == "fr":
             text = status_number_prompt(text, code, VOICE_LOCALES.get(normalise(voice), locale))
         if code == "pt":
+            text = _portuguese_file_prompt(text)
             text = _portuguese_number_prompt(text)
         elif code == "en":
             region = (locale or "").replace("_", "-").lower()
