@@ -121,7 +121,7 @@ def windows_incompatibility():
 def supported():
     if WINDOWS:
         return windows_incompatibility() is None
-    return LINUX and C.sizeof(C.c_void_p) == 8 and platform.machine() == "x86_64"
+    return LINUX and C.sizeof(C.c_void_p) == 8 and platform.machine() in ("x86_64", "aarch64")
 
 
 def available():

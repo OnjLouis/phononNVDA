@@ -8,7 +8,7 @@
  *
  * It speaks to addon/synthDrivers/phononLocal/_linux_gpu.py over stdin and stdout. Every message is
  * a kind byte, a little-endian 32-bit length and that many bytes. After each AUDIO message it reads
- * one byte: 1 to go on, 0 to stop. It exits when stdin closes. x86-64 only, so little-endian.
+ * one byte: 1 to go on, 0 to stop. It exits when stdin closes. x86-64 and aarch64 Linux, both little-endian.
  */
 #include <errno.h>
 #include <fcntl.h>
