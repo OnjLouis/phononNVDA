@@ -7,13 +7,14 @@ without an executable bit, as add-on packages do not keep one.
 """
 import ctypes as C
 import os
+import platform
 import select
 import struct
 import subprocess
 import time
 
 
-LOADER = "/lib64/ld-linux-x86-64.so.2"
+LOADER = {"aarch64": "/lib/ld-linux-aarch64.so.1"}.get(platform.machine(), "/lib64/ld-linux-x86-64.so.2")
 MAX_BODY = 1024 * 1024
 ID_BYTES = 16
 # Shaders may be compiled until the first speech ends. The driver's own startup limit is shorter, and
